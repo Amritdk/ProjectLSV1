@@ -1,30 +1,20 @@
 // ═════════════════════════════════════════════════════════════════════
-// CONFIG — works on file:// AND GitHub Pages
+// CONFIG
 // ═════════════════════════════════════════════════════════════════════
-// Data loads from GitHub in BOTH environments:
-//   • Double-click index.html → fetches from api.github.com + raw.githubusercontent.com
-//   • YOURNAME.github.io/REPO/ → same fetch
-//
-// GitHub's servers send CORS headers (*), so file:// works fine.
-// Only local data/*.json fetches are blocked on file:// — irrelevant here.
-// ═════════════════════════════════════════════════════════════════════
-
 const CONFIG = {
   USE_CACHE: true,
-
   GITHUB: {
     owner:  'Amritdk',
     repo:   'ProjectLSV1',
     branch: 'main',
     path:   'data'
   },
-
   DATASET_META: {
-    'nepal_economy':   { icon: '💰', label: 'नेपालको अर्थतन्त्र', color: '#fbbf24' },
-    'nepal_geography': { icon: '🏔️', label: 'नेपालको भूगोल',      color: '#10b981' },
-    'universe':        { icon: '🌌', label: 'ब्रह्माण्ड',          color: '#a855f7' },
-    'world_geography': { icon: '🌍', label: 'विश्व भूगोल',         color: '#38bdf8' },
-    'world_history':   { icon: '🏛️', label: 'विश्व इतिहास',       color: '#f97316' }
+    'nepal_economy':   { icon: '💰', label: 'नेपालको अर्थतन्त्र', color: '#e0b545' },
+    'nepal_geography': { icon: '🏔️', label: 'नेपालको भूगोल',      color: '#8dbf6b' },
+    'universe':        { icon: '🌌', label: 'ब्रह्माण्ड',          color: '#b28fd9' },
+    'world_geography': { icon: '🌍', label: 'विश्व भूगोल',         color: '#7db5c7' },
+    'world_history':   { icon: '🏛️', label: 'विश्व इतिहास',       color: '#d47552' }
   }
 };
 
@@ -39,9 +29,17 @@ let SOURCE_USED = null;
 const USER_KEY = 'loksewa_custom_questions';
 const CACHE_PREFIX = 'loksewa_cache_';
 const BOOKMARK_KEY = 'loksewa_bookmarks';
-const SORT_KEY = 'loksewa_sort_mode';
+const SORT_KEY = 'loksewa_sort_mode_v2';
 const PAGE_SIZE_KEY = 'loksewa_page_size';
+const STATS_KEY = 'loksewa_question_stats';
+const DAILY_KEY = 'loksewa_daily';
+const QUICKFIRE_KEY = 'loksewa_quickfire_best';
+const DAILY_10_KEY = 'loksewa_daily_10';
+const LAST_DATASET_KEY = 'loksewa_last_dataset';
+const DAILY_GOAL = 20;
 const DEFAULT_CAT = 'General';
+const DATA_CACHE = 'loksewa-data-v1';
+const MANIFEST_TTL = 10 * 60 * 1000;      // reuse the file list for 10 min (GitHub API allows ~60 calls/hour)
 
 function cacheSet(name, value) {
   if (!CONFIG.USE_CACHE) return;
@@ -51,19 +49,11 @@ function cacheGet(name) {
   if (!CONFIG.USE_CACHE) return null;
   try { return JSON.parse(localStorage.getItem(CACHE_PREFIX + name)); } catch (e) { return null; }
 }
-function clearOldCache() {
-  if (CONFIG.USE_CACHE) return;
-  try {
-    Object.keys(localStorage).filter(k => k.startsWith(CACHE_PREFIX)).forEach(k => localStorage.removeItem(k));
-  } catch (e) {}
-}
 
 // ═══ GitHub target ═══
 function githubTarget() {
   const g = CONFIG.GITHUB || {};
-  if (g.owner && g.repo) {
-    return { owner: g.owner, repo: g.repo, branch: g.branch || '', path: g.path || 'data' };
-  }
+  if (g.owner && g.repo) return { owner: g.owner, repo: g.repo, branch: g.branch || '', path: g.path || 'data' };
   const host = location.hostname || '';
   if (/\.github\.io$/i.test(host)) {
     const seg = (location.pathname || '').split('/').filter(Boolean)[0];
@@ -79,87 +69,197 @@ function datasetFromName(name, i, used) {
   let key = meta.key || base.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '') || 'ds' + i;
   while (used.has(key)) key += '-' + i;
   used.add(key);
-  return {
-    key,
-    label: meta.label || base.replace(/[_-]+/g, ' '),
-    icon: meta.icon,
-    color: meta.color
-  };
+  return { key, label: meta.label || base.replace(/[_-]+/g, ' '), icon: meta.icon, color: meta.color };
 }
 
 async function listGithubFolder(t) {
   const url = `https://api.github.com/repos/${t.owner}/${t.repo}/contents/${t.path}` +
     (t.branch ? `?ref=${encodeURIComponent(t.branch)}` : '');
   const res = await fetch(url, { cache: 'no-store' });
-
   if (!res.ok) {
     const msg =
       res.status === 404 ? `repo "${t.owner}/${t.repo}/${t.path}" भेटिएन — repo सार्वजनिक छ? data/ फोल्डर छ?` :
-      res.status === 403 ? 'GitHub API rate limit (६०/घण्टा) — एकघण्टापछि प्रयास गर्नुहोस्। USE_CACHE: true राख्नुहोस्।' :
-      res.status === 401 ? 'unauthorized — repo सार्वजनिक छ?' :
+      res.status === 403 ? 'GitHub API rate limit (६०/घण्टा) — एकघण्टापछि प्रयास गर्नुहोस्।' :
       'GitHub error ' + res.status;
     throw new Error(msg);
   }
-
   const items = await res.json();
   if (!Array.isArray(items)) throw new Error(`"${t.path}" फोल्डर होइन`);
-
   const used = new Set();
   const list = items
-    .filter(f => f.type === 'file' && /\.json$/i.test(f.name) && f.download_url)
+    .filter(f => f.type === 'file' && /\.json$/i.test(f.name) && !/^manifest\.json$/i.test(f.name) && f.download_url)
     .map((f, i) => ({ ...datasetFromName(f.name, i, used), url: f.download_url }));
-
-  if (!list.length) {
-    throw new Error(`"${t.owner}/${t.repo}/${t.path}" मा कुनै .json फाइल भेटिएन`);
-  }
+  if (!list.length) throw new Error(`"${t.owner}/${t.repo}/${t.path}" मा कुनै .json भेटिएन`);
   return list;
 }
 
-async function loadManifest() {
+async function loadManifest(force = false) {
   SOURCE_ERRORS = [];
   SOURCE_USED = null;
-
   const gh = githubTarget();
   if (!gh) {
-    SOURCE_ERRORS.push({
-      source: 'github',
-      error: 'URL बाट repo detect गर्न सकिएन — app.js मा CONFIG.GITHUB.owner + repo भर्नुहोस्'
-    });
+    SOURCE_ERRORS.push({ source: 'github', error: 'URL बाट repo detect गर्न सकिएन' });
     DATASETS = [];
     return;
   }
-
+  let cached = null;                                 // { t: time saved, list }
+  try { const c = cacheGet('manifest'); cached = Array.isArray(c) ? { t: 0, list: c } : c; } catch (e) {}
+  if (!force && cached && Array.isArray(cached.list) && cached.list.length && Date.now() - cached.t < MANIFEST_TTL) {
+    DATASETS = cached.list;
+    SOURCE_USED = 'cache';
+    return;
+  }
   try {
     const list = await listGithubFolder(gh);
     DATASETS = list.map(d => ({ ...d, icon: d.icon || '📄', label: d.label || d.key }));
     SOURCE_USED = 'github';
-    try { cacheSet('manifest', DATASETS); } catch (e) {}
+    try { cacheSet('manifest', { t: Date.now(), list: DATASETS }); } catch (e) {}
   } catch (e) {
     SOURCE_ERRORS.push({ source: 'github', error: (e && e.message) || 'failed' });
-    // Offline fallback: cached list
-    try {
-      const cached = cacheGet('manifest');
-      if (Array.isArray(cached) && cached.length) {
-        DATASETS = cached;
-        SOURCE_USED = 'cache';
-      }
-    } catch (e2) {}
+    if (cached && Array.isArray(cached.list) && cached.list.length) { DATASETS = cached.list; SOURCE_USED = 'cache'; }
   }
+}
+
+// Fetch a dataset; keeps a copy (Cache API) and falls back to it when offline
+async function fetchDatasetJson(url) {
+  const canCache = CONFIG.USE_CACHE && typeof caches !== 'undefined';
+  try {
+    const res = await fetch(url, { cache: 'no-cache' });        // revalidates with ETag: 304 = no re-download
+    if (!res.ok) throw new Error('HTTP ' + res.status);
+    if (canCache) { try { (await caches.open(DATA_CACHE)).put(url, res.clone()); } catch (e) {} }
+    return { raw: await res.json(), fromCache: false };
+  } catch (err) {
+    if (canCache) {
+      try {
+        const hit = await (await caches.open(DATA_CACHE)).match(url);
+        if (hit) return { raw: await hit.json(), fromCache: true };
+      } catch (e2) {}
+    }
+    throw err;
+  }
+}
+
+// ═══ Data store ═══
+let questionStats = {};
+let dailyStats = { date: '', answered: 0, correct: 0 };
+let quickfireBest = 0;
+let daily10Ids = [];
+let daily10Date = '';
+
+function todayStr() {
+  const d = new Date();                       // local date, so the day changes at local midnight
+  const p = n => String(n).padStart(2, '0');
+  return d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate());
+}
+
+function loadProgress() {
+  try { questionStats = JSON.parse(localStorage.getItem(STATS_KEY)) || {}; } catch (e) { questionStats = {}; }
+  try {
+    dailyStats = JSON.parse(localStorage.getItem(DAILY_KEY)) || { date: '', answered: 0, correct: 0 };
+    if (dailyStats.date !== todayStr()) dailyStats = { date: todayStr(), answered: 0, correct: 0 };
+  } catch (e) { dailyStats = { date: todayStr(), answered: 0, correct: 0 }; }
+  try { quickfireBest = parseInt(localStorage.getItem(QUICKFIRE_KEY), 10) || 0; } catch (e) { quickfireBest = 0; }
+  try {
+    const d = JSON.parse(localStorage.getItem(DAILY_10_KEY)) || { date: '', ids: [] };
+    if (d.date === todayStr()) { daily10Ids = d.ids; daily10Date = d.date; }
+    else { daily10Ids = []; daily10Date = ''; }
+  } catch (e) { daily10Ids = []; daily10Date = ''; }
+}
+
+function saveQuestionStats() { try { localStorage.setItem(STATS_KEY, JSON.stringify(questionStats)); } catch (e) {} }
+function saveDailyStats() { try { localStorage.setItem(DAILY_KEY, JSON.stringify(dailyStats)); } catch (e) {} }
+function saveQuickfireBest() { try { localStorage.setItem(QUICKFIRE_KEY, String(quickfireBest)); } catch (e) {} }
+function saveDaily10() { try { localStorage.setItem(DAILY_10_KEY, JSON.stringify({ date: daily10Date, ids: daily10Ids })); } catch (e) {} }
+
+
+
+function pulseEl(el) {
+  if (!el) return;
+  el.classList.remove('pulse');
+  void el.offsetWidth;
+  el.classList.add('pulse');
+  setTimeout(() => el.classList.remove('pulse'), 500);
+}
+
+function updateStatsBar(pulseWhat) {
+  const dailyEl = document.getElementById('statDaily');
+  const dailyFill = document.getElementById('statDailyFill');
+  const dailyItem = document.getElementById('statDailyItem');
+  const accEl = document.getElementById('statAccuracy');
+  const bmEl = document.getElementById('statBookmarks');
+
+  const answered = dailyStats.answered;
+  const done = answered >= DAILY_GOAL;
+  if (dailyEl) dailyEl.textContent = `${answered}/${DAILY_GOAL}`;
+  if (dailyFill) dailyFill.style.width = Math.min(100, (answered / DAILY_GOAL) * 100) + '%';
+  if (dailyItem) dailyItem.classList.toggle('goal-done', done);
+
+  if (accEl) {
+    const acc = answered > 0 ? Math.round((dailyStats.correct / answered) * 100) : 0;
+    accEl.textContent = acc + '%';
+  }
+  if (bmEl) bmEl.textContent = bookmarks.size;
+
+  if (pulseWhat === 'daily') pulseEl(dailyEl);
+  else if (pulseWhat === 'accuracy') pulseEl(accEl);
+  else if (pulseWhat === 'bookmark') pulseEl(bmEl);
+}
+
+function recordAnswer(questionId, isCorrect) {
+  if (dailyStats.date !== todayStr()) dailyStats = { date: todayStr(), answered: 0, correct: 0 };
+  if (!questionStats[questionId]) questionStats[questionId] = { seen: 0, correct: 0, wrong: 0, lastSeen: 0 };
+  if (isCorrect) {
+    questionStats[questionId].correct++;
+    dailyStats.correct++;
+  } else {
+    questionStats[questionId].wrong++;
+  }
+  questionStats[questionId].lastSeen = Date.now();
+  dailyStats.answered++;
+  if (!dailyStats.date) dailyStats.date = todayStr();
+  saveQuestionStats();
+  saveDailyStats();
+  updateStatsBar(isCorrect ? 'accuracy' : null);
+  pulseEl(document.getElementById('statDaily'));
+}
+
+function markSeen(questionId) {
+  if (!questionStats[questionId]) questionStats[questionId] = { seen: 0, correct: 0, wrong: 0, lastSeen: 0 };
+  questionStats[questionId].seen++;
+  questionStats[questionId].lastSeen = Date.now();
+  saveQuestionStats();
+}
+
+// ═══ Drawer open / close ═══
+function openDrawer() {
+  const drawer = $('datasetDrawer');
+  const overlay = $('drawerOverlay');
+  if (!drawer || !overlay) return;
+  drawer.classList.add('open');
+  overlay.classList.add('open');
+  drawer.setAttribute('aria-hidden', 'false');
+}
+function closeDrawer() {
+  const drawer = $('datasetDrawer');
+  const overlay = $('drawerOverlay');
+  if (!drawer || !overlay) return;
+  drawer.classList.remove('open');
+  overlay.classList.remove('open');
+  drawer.setAttribute('aria-hidden', 'true');
 }
 
 // ═══ Cache clear modal ═══
 function openCacheClearModal() {
   document.getElementById('cacheCountUser').textContent = userQuestions.length;
   document.getElementById('cacheCountBookmarks').textContent = bookmarks.size;
-  const defaults = { user: true, bookmarks: true, data: true, prefs: false };
+  const defaults = { user: true, bookmarks: true, data: true, progress: false, prefs: false };
   document.querySelectorAll('#cacheModal [data-cache]').forEach(cb => {
     cb.checked = !!defaults[cb.dataset.cache];
   });
   document.getElementById('cacheModal').classList.add('open');
 }
-function closeCacheModal() {
-  document.getElementById('cacheModal').classList.remove('open');
-}
+function closeCacheModal() { document.getElementById('cacheModal').classList.remove('open'); }
+
 function clearSelectedCaches() {
   const selected = new Set();
   document.querySelectorAll('#cacheModal [data-cache]:checked').forEach(cb => selected.add(cb.dataset.cache));
@@ -168,34 +268,52 @@ function clearSelectedCaches() {
   if (selected.has('user') && userQuestions.length > 0) {
     if (!confirm(`${userQuestions.length} प्रश्न स्थायी रूपमा मेटिन्छन्। पक्का हो?`)) return;
   }
+  if (selected.has('progress')) {
+    if (!confirm('तपाईंका दैनिक stats, प्रश्न इतिहास सबै मेटिन्छन्। पक्का हो?')) return;
+  }
 
   const cleared = [];
-  if (selected.has('user')) { try { localStorage.removeItem(USER_KEY); cleared.push('प्रश्न'); } catch (e) {} }
-  if (selected.has('bookmarks')) { try { localStorage.removeItem(BOOKMARK_KEY); cleared.push('बुकमार्क'); } catch (e) {} }
+  if (selected.has('user')) {
+    try { localStorage.removeItem(USER_KEY); cleared.push('प्रश्न'); } catch (e) {}
+  }
+  if (selected.has('bookmarks')) {
+    try { localStorage.removeItem(BOOKMARK_KEY); cleared.push('बुकमार्क'); } catch (e) {}
+  }
   if (selected.has('data')) {
+    try { if (typeof caches !== 'undefined') caches.delete(DATA_CACHE); } catch (e) {}
     try {
-      Object.keys(localStorage).filter(k => k.startsWith(CACHE_PREFIX)).forEach(k => localStorage.removeItem(k));
+      Object.keys(localStorage)
+        .filter(k => k.startsWith(CACHE_PREFIX))
+        .forEach(k => localStorage.removeItem(k));
       cleared.push('डेटा cache');
+    } catch (e) {}
+  }
+  if (selected.has('progress')) {
+    try {
+      localStorage.removeItem(STATS_KEY);
+      localStorage.removeItem(DAILY_KEY);
+      localStorage.removeItem(QUICKFIRE_KEY);
+      localStorage.removeItem(DAILY_10_KEY);
+      cleared.push('Progress');
     } catch (e) {}
   }
   if (selected.has('prefs')) {
     try {
       localStorage.removeItem(SORT_KEY);
       localStorage.removeItem(PAGE_SIZE_KEY);
+      localStorage.removeItem(LAST_DATASET_KEY);
       cleared.push('Preferences');
     } catch (e) {}
   }
   closeCacheModal();
-  showToast(`✅ ${cleared.join(', ')} सफा भयो — reload हुँदैछ…`);
+  showToast(`✅ ${cleared.join(', ')} सफा भयो — reload हुँदैछ…`, false, 'success');
   setTimeout(() => location.reload(), 900);
 }
+
 function hardResetAll() {
   if (!confirm('⚠️ सबै localStorage डेटा मेटिन्छ। फिर्ता हुँदैन। अगाडि बढ्ने?')) return;
-  try {
-    Object.keys(localStorage).forEach(k => {
-      if (k.startsWith('loksewa_')) try { localStorage.removeItem(k); } catch (e) {}
-    });
-  } catch (e) {}
+  try { if (typeof caches !== 'undefined') caches.delete(DATA_CACHE); } catch (e) {}
+  try { Object.keys(localStorage).forEach(k => localStorage.removeItem(k)); } catch (e) {}
   closeCacheModal();
   showToast('⚠️ सबै reset भयो — reload हुँदैछ…');
   setTimeout(() => location.reload(), 900);
@@ -209,9 +327,14 @@ let activeSource = 'all';
 let activeCategory = 'all';
 
 let quizMode = false;
+let quizSubMode = 'normal';
 let quizQuestions = [];
 let quizIndex = 0;
 let quizAnswers = new Map();
+let quizSessionSeen = new Set();
+let quickfireScore = 0;
+let quickfireTimer = null;
+let quickfireRemaining = 15;
 
 // ========== DOM ==========
 const $ = id => document.getElementById(id);
@@ -231,31 +354,78 @@ function escapeHtml(v) {
     .replace(/"/g, '&quot;').replace(/'/g, '&#039;');
 }
 
+function hashText(s) {                         // FNV-1a, short and stable
+  let h = 0x811c9dc5;
+  for (const ch of String(s)) { h ^= ch.codePointAt(0); h = Math.imul(h, 0x01000193); }
+  return (h >>> 0).toString(36);
+}
+
 function normalize(item, sourceFile, fallbackId, custom) {
   const question = str(item.question ?? item.q ?? item['प्रश्न']).trim();
   const answer = str(item.answer ?? item.a ?? item['उत्तर']).trim();
   if (!question || !answer) return null;
   return {
-    id: custom ? fallbackId : `${sourceFile}_${str(item.id) || fallbackId}`,
+    id: custom ? fallbackId
+      : item.id != null && str(item.id) ? `${sourceFile}_${str(item.id)}`
+      : `${sourceFile}_h${hashText(question.toLowerCase().replace(/\s+/g, ' '))}`,
+    legacyId: custom ? undefined : `${sourceFile}_${str(item.id) || fallbackId}`,   // old position-based id
     question, answer,
     category: str(item.category ?? item.cat ?? item['श्रेणी']).trim() || DEFAULT_CAT,
-    sourceFile,
-    custom: !!custom,
+    sourceFile, custom: !!custom,
     options: Array.isArray(item.options) ? item.options : undefined,
     answerIndex: typeof item.answerIndex === 'number' ? item.answerIndex : undefined
   };
 }
 
-function showToast(message, isError = false) {
+function showToast(message, isError = false, variant = null) {
   toastEl.textContent = message;
-  toastEl.className = 'toast show' + (isError ? ' error' : '');
-  setTimeout(() => { toastEl.className = 'toast'; }, 2800);
+  toastEl.className = 'toast show' + (isError ? ' error' : variant ? ' ' + variant : '');
+  clearTimeout(showToast._t);
+  showToast._t = setTimeout(() => { toastEl.className = 'toast'; }, 2200);
+}
+
+// ═══ Quiz helpers (Fisher–Yates shuffle + MCQ builder) ═══
+function shuffleInPlace(arr) {
+  for (let i = arr.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [arr[i], arr[j]] = [arr[j], arr[i]];
+  }
+  return arr;
+}
+
+function buildMcq(q, pool) {
+  // 1) Use real options if the dataset supplies them
+  if (Array.isArray(q.options) && q.options.length >= 2) {
+    let idx = (typeof q.answerIndex === 'number' &&
+               q.answerIndex >= 0 && q.answerIndex < q.options.length) ? q.answerIndex : -1;
+    if (idx === -1) {
+      idx = q.options.findIndex(o => String(o).trim() === q.answer.trim());
+    }
+    if (idx !== -1) return { options: [...q.options], correctIndex: idx };
+  }
+
+  // 2) Otherwise build 3 distractors from other questions' answers
+  const seen = new Set([q.answer]);
+  const candidates = shuffleInPlace(
+    pool.filter(x => x.id !== q.id && x.answer && !seen.has(x.answer))
+  );
+  const distractors = [];
+  for (const c of candidates) {
+    if (seen.has(c.answer)) continue;
+    seen.add(c.answer);
+    distractors.push(c.answer);
+    if (distractors.length >= 3) break;
+  }
+  if (!distractors.length) return null;
+
+  const options = shuffleInPlace([q.answer, ...distractors]);
+  return { options, correctIndex: options.indexOf(q.answer) };
 }
 
 // ========== Sort ==========
-let sortMode = 'newest';
+let sortMode = 'random';
 let shuffleOrder = null;
-try { sortMode = localStorage.getItem(SORT_KEY) || 'newest'; } catch (e) {}
+try { sortMode = localStorage.getItem(SORT_KEY) || 'random'; } catch (e) {}
 
 function syncSortUI() { const sel = $('sortSelect'); if (sel) sel.value = sortMode; }
 
@@ -285,7 +455,14 @@ let bookmarks = new Set();
 let showBookmarksOnly = false;
 function loadBookmarks() { try { bookmarks = new Set(JSON.parse(localStorage.getItem(BOOKMARK_KEY)) || []); } catch (e) { bookmarks = new Set(); } }
 function saveBookmarks() { try { localStorage.setItem(BOOKMARK_KEY, JSON.stringify([...bookmarks])); } catch (e) {} }
-function toggleBookmark(id) { if (bookmarks.has(id)) bookmarks.delete(id); else bookmarks.add(id); saveBookmarks(); renderList(); }
+function toggleBookmark(id) {
+  const was = bookmarks.has(id);
+  if (was) bookmarks.delete(id); else bookmarks.add(id);
+  saveBookmarks();
+  updateStatsBar('bookmark');
+  if (!was) showToast('⭐ बुकमार्क भयो', false, 'success');
+  renderList();
+}
 
 // ========== Storage ==========
 function loadUserQuestions() {
@@ -295,48 +472,63 @@ function loadUserQuestions() {
   } catch (e) { userQuestions = []; }
 }
 function saveUserQuestions() { try { localStorage.setItem(USER_KEY, JSON.stringify(userQuestions)); } catch (e) {} }
+// Moves progress saved under old position-based ids (universe_12) to the new stable ids
+function migrateLegacyIds() {
+  const current = new Set(fileQuestions.map(q => q.id));
+  const map = new Map();
+  fileQuestions.forEach(q => { if (q.legacyId && q.legacyId !== q.id && !map.has(q.legacyId)) map.set(q.legacyId, q.id); });
+  let statsChanged = false, bmChanged = false, dailyChanged = false;
+  for (const [oldId, newId] of map) {
+    if (current.has(oldId)) continue;
+    if (questionStats[oldId]) { if (!questionStats[newId]) questionStats[newId] = questionStats[oldId]; delete questionStats[oldId]; statsChanged = true; }
+    if (bookmarks.has(oldId)) { bookmarks.delete(oldId); bookmarks.add(newId); bmChanged = true; }
+  }
+  daily10Ids = daily10Ids.map(id => (map.has(id) && !current.has(id)) ? (dailyChanged = true, map.get(id)) : id);
+  if (statsChanged) saveQuestionStats();
+  if (bmChanged) saveBookmarks();
+  if (dailyChanged) saveDaily10();
+}
+
 function rebuildAll() { allQuestions = [...userQuestions, ...fileQuestions]; shuffleOrder = null; }
 
-// ========== Load JSON files ═══ parallel, with per-file status ═══
+// ========== Load JSON files ==========
 async function loadDirectJsonFiles() {
-  datasetStatus = [];
-
   datasetStatus = DATASETS.map(ds => ({ ...ds, count: 0, ok: null, pending: true }));
   renderDatasetStatus();
 
   const results = await Promise.all(DATASETS.map(async ds => {
     try {
-      const res = await fetch(ds.url, { cache: 'no-store' });
-      if (!res.ok) throw new Error('HTTP ' + res.status);
-      const raw = await res.json();
-
+      const { raw, fromCache } = await fetchDatasetJson(ds.url);
       if (!Array.isArray(raw)) {
-        const status = datasetStatus.find(s => s.key === ds.key);
-        if (status) { status.ok = false; status.error = 'JSON array होइन'; status.pending = false; }
+        const s = datasetStatus.find(x => x.key === ds.key);
+        if (s) { s.ok = false; s.error = 'JSON array होइन'; s.pending = false; }
         return [];
       }
-
       const qs = raw.map((item, i) => normalize(item, ds.key, i, false)).filter(Boolean);
-      const status = datasetStatus.find(s => s.key === ds.key);
-      if (status) { status.ok = true; status.count = qs.length; status.pending = false; }
+      const idCount = {};                                   // same question twice in one file -> distinct ids
+      qs.forEach(q => { idCount[q.id] = (idCount[q.id] || 0) + 1; if (idCount[q.id] > 1) q.id += '-' + idCount[q.id]; });
+      const s = datasetStatus.find(x => x.key === ds.key);
+      if (s) { s.ok = true; s.count = qs.length; s.pending = false; s.fromCache = fromCache; }
       return qs;
     } catch (e) {
-      const status = datasetStatus.find(s => s.key === ds.key);
-      if (status) { status.ok = false; status.error = (e && e.message) || 'fetch failed'; status.pending = false; }
+      const s = datasetStatus.find(x => x.key === ds.key);
+      if (s) { s.ok = false; s.error = (e && e.message) || 'failed'; s.pending = false; }
       return [];
     }
   }));
-
   fileQuestions = results.flat();
   rebuildAll();
+  migrateLegacyIds();
   renderDatasetStatus();
+  if (datasetStatus.some(s => s.fromCache)) showToast('📴 Offline — सेभ गरिएका प्रश्न देखाइँदैछ');
 }
 
-// ========== Loaded Datasets panel ==========
+// ========== Loaded Datasets — drawer + pill ==========
 function renderDatasetStatus() {
   const body = $('datasetBody');
-  const countEl = $('datasetCount');
-  if (!body || !countEl) return;
+  const pillText = $('datasetPillText');
+  const pill = $('datasetPill');
+  if (!body || !pillText || !pill) return;
 
   const total = datasetStatus.length;
   const okCount = datasetStatus.filter(s => s.ok === true).length;
@@ -344,66 +536,49 @@ function renderDatasetStatus() {
   const pendingCount = datasetStatus.filter(s => s.pending).length;
   const totalFileQs = datasetStatus.reduce((sum, s) => sum + (s.ok ? s.count : 0), 0);
   const userQs = userQuestions.length;
+  const sourceLabel = { github: '🐙 GitHub', cache: '💾 cache' }[SOURCE_USED] || null;
 
-  const sourceLabel = {
-    github: '🐙 GitHub',
-    cache:  '💾 cache'
-  }[SOURCE_USED] || null;
-
-  // Empty state
+  // Empty
   if (total === 0) {
     const tried = SOURCE_ERRORS.map(e =>
-      `<div style="font-size:11px;color:var(--muted);margin:3px 0">
-         • <b>${escapeHtml(e.source)}</b>: ${escapeHtml(e.error)}
-       </div>`
+      `<div style="font-size:11px;color:var(--muted);margin:3px 0">• <b>${escapeHtml(e.source)}</b>: ${escapeHtml(e.error)}</div>`
     ).join('');
-
-    countEl.textContent = userQs > 0 ? `0 · ${userQs} local` : '0';
-    countEl.className = 'none';
-
+    pillText.textContent = userQs > 0 ? `0 · ${userQs}` : '0';
+    pill.className = 'dataset-pill none';
     body.innerHTML = `
       <div class="dataset-empty" style="text-align:left">
-        <div style="font-weight:600;color:var(--danger);margin-bottom:10px;text-align:center">
-          ⚠️ कुनै JSON फाइल लोड भएन
-        </div>
-        ${tried ? `
-          <div style="font-size:12px;line-height:1.7;margin-bottom:12px">
-            <b>प्रयास गरिएका स्रोतहरू:</b>
-            ${tried}
-          </div>
-        ` : ''}
-        ${userQs > 0 ? `
-          <div style="padding:12px;background:rgba(56,189,248,.08);border-radius:8px;font-size:12px;line-height:1.7">
-            <b style="color:var(--accent)">ℹ️ तपाईंले देखिरहेका ${userQs} प्रश्न</b>
-            localStorage बाट आएका हुन् (+ थपेका वा ⬆ आयात गरेका)।
-          </div>
-        ` : ''}
-      </div>
-    `;
+        <div style="font-weight:600;color:var(--danger);margin-bottom:10px;text-align:center">⚠️ कुनै JSON फाइल लोड भएन</div>
+        ${tried ? `<div style="font-size:12px;line-height:1.7;margin-bottom:12px"><b>प्रयास गरिएका स्रोतहरू:</b>${tried}</div>` : ''}
+        ${userQs > 0 ? `<div style="padding:12px;background:var(--accent-soft);border-radius:10px;font-size:12px;line-height:1.7;color:var(--accent)">ℹ️ ${userQs} प्रश्न localStorage बाट</div>` : ''}
+      </div>`;
     return;
   }
 
-  // Header count
-  const badgeClass = failCount === 0 && pendingCount === 0 ? '' : failCount === total ? 'none' : 'partial';
+  // Pill
   if (pendingCount > 0) {
-    countEl.textContent = `लोड हुँदै… ${total - pendingCount}/${total}`;
+    pillText.textContent = `… ${total - pendingCount}/${total}`;
+    pill.className = 'dataset-pill partial';
+  } else if (failCount === total) {
+    pillText.textContent = `0/${total}`;
+    pill.className = 'dataset-pill none';
   } else {
-    countEl.textContent = `${okCount}/${total} · ${totalFileQs} प्रश्न`;
+    pillText.textContent = `${okCount}/${total}`;
+    pill.className = 'dataset-pill' + (failCount > 0 ? ' partial' : '');
   }
-  countEl.className = badgeClass;
 
   const sourceBadge = sourceLabel
-    ? `<div style="padding:6px 14px;font-size:11px;color:var(--muted);border-bottom:1px solid var(--border);background:rgba(56,189,248,.04)">
-         स्रोत: ${sourceLabel}
-       </div>`
+    ? `<div style="padding:6px 16px;font-size:11px;color:var(--muted);border-bottom:1px solid var(--border)">स्रोत: ${sourceLabel}</div>`
     : '';
+
+  const summary = `<div style="padding:8px 16px;font-size:11px;color:var(--muted);background:rgba(141,191,107,0.04);border-bottom:1px solid var(--border)">
+    ${okCount}/${total} फाइल · ${totalFileQs} प्रश्न
+  </div>`;
 
   const rows = datasetStatus.map(s => {
     const fileName = s.file || s.url || s.key;
     const shortName = fileName.split('/').pop() || fileName;
-    let cls = 'ok';
-    let countText;
-    if (s.pending) { cls = ''; countText = '⏳ लोड…'; }
+    let cls = 'ok', countText;
+    if (s.pending) { cls = ''; countText = '⏳'; }
     else if (s.ok) { cls = 'ok'; countText = s.count + ' प्रश्न'; }
     else { cls = 'fail'; countText = s.error || 'failed'; }
     return `
@@ -414,41 +589,32 @@ function renderDatasetStatus() {
           <div class="ds-file">${escapeHtml(shortName)}</div>
         </div>
         <span class="ds-count">${escapeHtml(countText)}</span>
-      </div>
-    `;
+      </div>`;
   }).join('');
 
   const userRow = userQs > 0 ? `
-    <div class="dataset-row ok" style="border-top:2px solid var(--border);opacity:.85;background:rgba(34,197,94,.03)">
+    <div class="dataset-row ok" style="border-top:2px solid var(--border);opacity:.85">
       <span class="ds-icon">💾</span>
       <div class="ds-info">
         <div class="ds-label">तपाईंका प्रश्न</div>
         <div class="ds-file">localStorage (browser)</div>
       </div>
       <span class="ds-count">${userQs} प्रश्न</span>
-    </div>
-  ` : '';
+    </div>` : '';
 
-  body.innerHTML = sourceBadge + rows + userRow;
-}
-
-function toggleDatasetPanel() {
-  const body = $('datasetBody');
-  const btn = $('datasetToggle');
-  if (!body || !btn) return;
-  const collapsed = body.classList.toggle('collapsed');
-  btn.textContent = collapsed ? '▼' : '▲';
+  body.innerHTML = sourceBadge + summary + rows + userRow;
 }
 
 async function refreshDatasets() {
   showToast('रीफ्रेस गर्दै…');
   try {
-    await loadManifest();
+    await loadManifest(true);
     buildDatasetSelect();
     await loadDirectJsonFiles();
     renderFilters();
     renderList();
-    if (DATASETS.length) showToast(`✅ ${DATASETS.length} फाइल लोड भयो · ${fileQuestions.length} प्रश्न`);
+    updateStudyButtons();
+    if (DATASETS.length) showToast(`✅ ${DATASETS.length} फाइल · ${fileQuestions.length} प्रश्न`, false, 'success');
     else showToast('कुनै फाइल भेटिएन', true);
   } catch (e) {
     showToast('रीफ्रेस त्रुटि: ' + ((e && e.message) || e), true);
@@ -462,22 +628,47 @@ function buildDatasetSelect() {
   datasetSelect.value = activeSource;
 }
 
-function handleDatasetChange() { activeSource = datasetSelect.value; activeCategory = 'all'; currentPage = 1; renderFilters(); renderList(); }
+function handleDatasetChange() {
+  activeSource = datasetSelect.value;
+  activeCategory = 'all';
+  currentPage = 1;
+  shuffleOrder = null;
+  try { localStorage.setItem(LAST_DATASET_KEY, activeSource); } catch (e) {}
+  renderFilters();
+  renderList();
+}
 
 function renderFilters() {
-  const cats = new Set();
-  allQuestions.forEach(it => { if (activeSource === 'all' || it.sourceFile === activeSource) cats.add(it.category); });
-  if (activeCategory !== 'all' && !cats.has(activeCategory)) activeCategory = 'all';
+  const catMap = new Map();
+  allQuestions.forEach(it => {
+    if (activeSource === 'all' || it.sourceFile === activeSource) {
+      if (!catMap.has(it.category)) catMap.set(it.category, { total: 0, seen: 0 });
+      const c = catMap.get(it.category);
+      c.total++;
+      if (questionStats[it.id] && questionStats[it.id].seen > 0) c.seen++;
+    }
+  });
+  if (activeCategory !== 'all' && !catMap.has(activeCategory)) activeCategory = 'all';
+
   filtersContainer.innerHTML = '';
-  const makeChip = (value, text) => {
+  const makeChip = (value, text, progress) => {
     const chip = document.createElement('button');
     chip.className = 'chip' + (activeCategory === value ? ' active' : '');
-    chip.textContent = text;
-    chip.onclick = () => { activeCategory = value; currentPage = 1; renderFilters(); renderList(); };
+    chip.innerHTML = `${escapeHtml(text)}${progress ? `<span class="chip-progress">${progress}</span>` : ''}`;
+    chip.onclick = () => {
+      activeCategory = value;
+      currentPage = 1;
+      shuffleOrder = null;
+      renderFilters();
+      renderList();
+    };
     filtersContainer.appendChild(chip);
   };
-  makeChip('all', 'सबै (All Categories)');
-  [...cats].sort((x, y) => x.localeCompare(y, undefined, { numeric: true })).forEach(c => makeChip(c, c));
+  makeChip('all', 'सबै');
+  [...catMap.keys()].sort((x, y) => x.localeCompare(y, undefined, { numeric: true })).forEach(cat => {
+    const s = catMap.get(cat);
+    makeChip(cat, cat, s.seen > 0 ? `${s.seen}/${s.total}` : null);
+  });
 }
 
 function buildModalCats() {
@@ -488,9 +679,7 @@ function buildModalCats() {
       [...cats].map(c => `<option value="${escapeHtml(d.key + '::' + c)}">${escapeHtml(c)}</option>`).join('') +
       '</optgroup>';
   }).join('');
-  if (!DATASETS.length) {
-    catInput.innerHTML = `<option value="user::${DEFAULT_CAT}">${DEFAULT_CAT}</option>`;
-  }
+  if (!DATASETS.length) catInput.innerHTML = `<option value="user::${DEFAULT_CAT}">${DEFAULT_CAT}</option>`;
 }
 
 // ========== Pagination ==========
@@ -517,9 +706,9 @@ function renderPager(total, pages, start, count) {
   const first = currentPage <= 1 ? 'disabled' : '';
   const last = currentPage >= pages ? 'disabled' : '';
   const html = total && pages > 1
-    ? `<button data-pg="first" ${first}>«</button><button data-pg="prev" ${first}>‹ अघिल्लो</button>` +
+    ? `<button data-pg="first" aria-label="पहिलो पेज" ${first}>«</button><button data-pg="prev" aria-label="अघिल्लो पेज" ${first}>‹ अघिल्लो</button>` +
       `<span class="pg-info">पेज <input type="number" class="pg-input" min="1" max="${pages}" value="${currentPage}" data-pg-input> / ${pages}</span>` +
-      `<button data-pg="next" ${last}>अर्को ›</button><button data-pg="last" ${last}>»</button>`
+      `<button data-pg="next" aria-label="अर्को पेज" ${last}>अर्को ›</button><button data-pg="last" aria-label="अन्तिम पेज" ${last}>»</button>`
     : '';
   ['pagerTop', 'pagerBottom'].forEach(id => { const el = $(id); if (el) el.innerHTML = html; });
 }
@@ -539,14 +728,19 @@ function setupPaging() {
     sel.addEventListener('change', () => { pageSize = sel.value === 'custom' ? (parseInt(cus.value, 10) || 25) : parseInt(sel.value, 10); afterPageSizeChange(true); });
     cus.addEventListener('input', () => { const n = parseInt(cus.value, 10); if (n >= 1) { pageSize = Math.min(n, 500); afterPageSizeChange(false); } });
   }
-  ['pagerTop', 'pagerBottom'].forEach(id => { const el = $(id); if (!el) return; el.addEventListener('click', onPagerClick); el.addEventListener('change', onPagerChange); });
+  ['pagerTop', 'pagerBottom'].forEach(id => {
+    const el = $(id);
+    if (!el) return;
+    el.addEventListener('click', onPagerClick);
+    el.addEventListener('change', onPagerChange);
+  });
 }
 
 function showSkeleton() {
   listContainer.innerHTML =
-    '<div class="skeleton-card" style="height:110px"></div>' +
-    '<div class="skeleton-card" style="height:130px"></div>' +
-    '<div class="skeleton-card" style="height:118px"></div>';
+    '<div class="skeleton-card"></div>' +
+    '<div class="skeleton-card"></div>' +
+    '<div class="skeleton-card"></div>';
   emptyContainer.style.display = 'none';
   totalCountEl.textContent = '…';
   shownCountEl.textContent = '…';
@@ -568,9 +762,15 @@ function renderList() {
 
   if (!filtered.length) {
     emptyContainer.style.display = 'block';
-    emptyContainer.innerHTML = showBookmarksOnly
-      ? 'अहिलेसम्म कुनै बुकमार्क छैन।<br><small>★ आइकन क्लिक गरेर बुकमार्क गर्नुहोस्।</small>'
-      : 'कुनै प्रश्न भेटिएन।<br><small>माथिको "लोड भएका डाटासेटहरू" प्यानल जाँच्नुहोस्।</small>';
+    let emptyMsg;
+    if (showBookmarksOnly) emptyMsg = '⭐ अहिलेसम्म कुनै बुकमार्क छैन।<br><small>प्रश्नको ★ थिचेर बुकमार्क गर्नुहोस्।</small>';
+    else if (query) emptyMsg = `🔍 "${escapeHtml(query)}" को लागि कुनै प्रश्न भेटिएन।<br><small>अर्को शब्द वा ✕ थिच्नुहोस्।</small>`;
+    else if (activeCategory !== 'all') emptyMsg = `📂 "${escapeHtml(activeCategory)}" श्रेणीमा कुनै प्रश्न छैन।<br><small>अर्को श्रेणी रोज्नुहोस्।</small>`;
+    else if (activeSource !== 'all') {
+      const lbl = (dsOf(activeSource) || {}).label || activeSource;
+      emptyMsg = `📁 "${escapeHtml(lbl)}" dataset मा कुनै प्रश्न छैन।<br><small>अर्को dataset रोज्नुहोस्।</small>`;
+    } else emptyMsg = 'कुनै प्रश्न भेटिएन।';
+    emptyContainer.innerHTML = emptyMsg;
     renderPager(0, 1, 0, 0);
     return;
   }
@@ -587,22 +787,21 @@ function renderList() {
     const ds = dsOf(it.sourceFile);
     const isBm = bookmarks.has(it.id);
     const card = document.createElement('div');
-    card.className = 'card ' + (it.custom ? 'user-card' : `${it.sourceFile}-card`);
+    card.className = 'card ' + (it.custom ? 'user-card' : '');
     if (!it.custom && ds && ds.color) card.style.borderLeft = '4px solid ' + ds.color;
     card.innerHTML = `
       <div class="card-top">
         <div class="q">${escapeHtml(it.question)}</div>
-        <button class="bookmark-btn ${isBm ? 'active' : ''}" data-bm="1" title="${isBm ? 'बुकमार्क हटाउनुहोस्' : 'बुकमार्क गर्नुहोस्'}">${isBm ? '★' : '☆'}</button>
+        <button class="bookmark-btn ${isBm ? 'active' : ''}" data-bm="1" aria-pressed="${isBm}" aria-label="बुकमार्क" title="${isBm ? 'बुकमार्क हटाउनुहोस्' : 'बुकमार्क गर्नुहोस्'}">${isBm ? '★' : '☆'}</button>
       </div>
       <div class="a">${escapeHtml(it.answer)}</div>
       <div class="meta">
         <div><span class="tag">${escapeHtml(it.category)}</span><span class="source-badge">${it.custom ? '✍️ ' : ''}${escapeHtml(ds ? ds.label : 'Custom')}</span></div>
-        <div class="actions">
-          ${it.custom ? '<button class="edit-btn" data-edit="1">✎ सम्पादन</button>' : ''}
-        </div>
+        <div class="actions">${it.custom ? '<button class="edit-btn" data-edit="1">✎ सम्पादन</button>' : ''}</div>
       </div>`;
     card.querySelector('[data-bm]').onclick = () => toggleBookmark(it.id);
-    const edit = card.querySelector('[data-edit]'); if (edit) edit.onclick = () => openEditModal(it.id);
+    const edit = card.querySelector('[data-edit]');
+    if (edit) edit.onclick = () => openEditModal(it.id);
     listContainer.appendChild(card);
   });
 }
@@ -644,8 +843,8 @@ function saveItem() {
   const dup = allQuestions.find(it => it.id !== editingId && it.question.toLowerCase().trim() === q.toLowerCase().trim());
   if (dup) {
     const msg = editingId
-      ? `अर्को प्रश्न सँग मिल्ने देखियो:\n\n"${dup.question}"\n\nफेरि पनि सुरक्षित गर्ने?`
-      : `यो प्रश्न पहिले नै छ:\n\n"${dup.question}"\n\nफेरि पनि थप्ने?`;
+      ? `अर्को प्रश्न सँग मिल्ने देखियो:"${dup.question}"फेरि पनि सुरक्षित गर्ने?`
+      : `यो प्रश्न पहिले नै छ:"${dup.question}"फेरि पनि थप्ने?`;
     if (!confirm(msg)) return;
   }
   const wasEditing = !!editingId;
@@ -656,8 +855,8 @@ function saveItem() {
     userQuestions.unshift({ id: 'user_' + Date.now(), question: q, answer: a, category, sourceFile, custom: true });
   }
   saveUserQuestions(); rebuildAll(); closeModal(); renderFilters(); renderList();
-  renderDatasetStatus();
-  showToast(wasEditing ? 'प्रश्न अपडेट भयो!' : 'सफलतापूर्वक थपियो!');
+  renderDatasetStatus(); updateStudyButtons();
+  showToast(wasEditing ? 'प्रश्न अपडेट भयो!' : 'सफलतापूर्वक थपियो!', false, 'success');
 }
 
 // ========== Export / import ==========
@@ -691,8 +890,8 @@ function importData(event) {
         userQuestions.push(n); added++;
       });
       saveUserQuestions(); rebuildAll(); renderFilters(); renderList();
-      renderDatasetStatus();
-      showToast(`${added} नयाँ प्रश्न इम्पोर्ट गरियो!`);
+      renderDatasetStatus(); updateStudyButtons();
+      showToast(`${added} नयाँ प्रश्न इम्पोर्ट गरियो!`, false, 'success');
     } catch (err) { showToast('फाइल पढ्न सकिएन!', true); }
   };
   reader.readAsText(file);
@@ -719,40 +918,130 @@ function buildQuizPool() {
     (!query || it.question.toLowerCase().includes(query) || it.answer.toLowerCase().includes(query) || it.category.toLowerCase().includes(query)));
 }
 
-function startQuiz() {
-  const pool = buildQuizPool();
+function getOrCreateDaily10() {
+  if (daily10Date === todayStr() && daily10Ids.length === 10) {
+    return allQuestions.filter(q => daily10Ids.includes(q.id));
+  }
+  const shuffled = shuffleInPlace([...allQuestions]);
+  const selected = shuffled.slice(0, 10);
+  daily10Ids = selected.map(q => q.id);
+  daily10Date = todayStr();
+  saveDaily10();
+  return selected;
+}
+
+function getWeakQuestions() {
+  const weakIds = Object.keys(questionStats).filter(id =>
+    questionStats[id].wrong >= 2 && questionStats[id].wrong > questionStats[id].correct && allQuestions.some(q => q.id === id)
+  );
+  return allQuestions.filter(q => weakIds.includes(q.id));
+}
+
+function startQuiz(subMode = 'normal') {
+  cancelAdvance();
+  quizSubMode = subMode;
+  let pool;
+  if (subMode === 'daily10') pool = getOrCreateDaily10();
+  else if (subMode === 'weak') pool = getWeakQuestions();
+  else if (subMode === 'quickfire') pool = shuffleInPlace([...allQuestions]).slice(0, 10);
+  else pool = buildQuizPool();
+
   if (!pool.length) {
-    showToast('क्विजका लागि प्रश्न भेटिएन', true);
+    if (subMode === 'weak') showToast('🎉 कुनै कमजोर प्रश्न छैन!', false, 'success');
+    else showToast('प्रश्न भेटिएन', true);
     quizMode = false; updateModeUI();
     return;
   }
-  shuffleInPlace(pool);
+
+  if (subMode !== 'quickfire') shuffleInPlace(pool);
   const built = [];
+  const maxCount = subMode === 'quickfire' ? 5 : subMode === 'daily10' ? 10 : 20;
   for (const q of pool) {
     const mcq = buildMcq(q, allQuestions);
     if (mcq) built.push({ question: q, mcq });
-    if (built.length >= 20) break;
+    if (built.length >= maxCount) break;
   }
   if (!built.length) {
-    showToast('क्विजका लागि पर्याप्त प्रश्न भेटिएन (कम्तीमा ४ फरक उत्तर चाहिन्छ)', true);
+    showToast('पर्याप्त प्रश्न भेटिएन', true);
     quizMode = false; updateModeUI();
     return;
   }
+
+  quizMode = true;
   quizQuestions = built;
   quizIndex = 0;
   quizAnswers = new Map();
+  quizSessionSeen = new Set();
+  quickfireScore = 0;
+  updateModeUI();
   renderQuiz();
+}
+
+let advanceTimer = null;
+function scheduleAdvance(ms) {                 // moves to the next quiz question; cancelled on exit/restart
+  clearTimeout(advanceTimer);
+  advanceTimer = setTimeout(() => { advanceTimer = null; quizIndex++; renderQuiz(); }, ms);
+}
+function cancelAdvance() { clearTimeout(advanceTimer); advanceTimer = null; }
+
+function stopQuickfireTimer() {
+  if (quickfireTimer) { clearInterval(quickfireTimer); quickfireTimer = null; }
+}
+
+function startQuickfireTimer() {
+  stopQuickfireTimer();
+  quickfireRemaining = 15;
+  updateQuickfireTimerDisplay();
+  quickfireTimer = setInterval(() => {
+    quickfireRemaining--;
+    updateQuickfireTimerDisplay();
+    if (quickfireRemaining <= 0) {
+      stopQuickfireTimer();
+      handleQuickfireTimeout();
+    }
+  }, 1000);
+}
+
+function updateQuickfireTimerDisplay() {
+  const timerEl = $('quizTimer');
+  if (!timerEl) return;
+  if (quizSubMode === 'quickfire' && quizMode) {
+    timerEl.style.display = '';
+    timerEl.textContent = `⏱ ${quickfireRemaining}`;
+    timerEl.classList.toggle('urgent', quickfireRemaining <= 5);
+  } else {
+    timerEl.style.display = 'none';
+    timerEl.classList.remove('urgent');
+  }
+}
+
+function handleQuickfireTimeout() {
+  const item = quizQuestions[quizIndex];
+  if (!item) return;
+  if (quizAnswers.has(item.question.id)) return;
+  quizAnswers.set(item.question.id, -1);
+  recordAnswer(item.question.id, false);
+  renderQuiz();
+  scheduleAdvance(900);
 }
 
 function renderQuiz() {
   const container = $('quizCard');
   if (!container) return;
 
-  if (quizIndex >= quizQuestions.length) { renderQuizResult(); return; }
+  if (quizIndex >= quizQuestions.length) {
+    renderQuizResult();
+    return;
+  }
 
   const { question, mcq } = quizQuestions[quizIndex];
-  const picked = quizAnswers.has(question.id) ? quizAnswers.get(question.id) : -1;
-  const answered = picked !== -1;
+  if (!quizSessionSeen.has(question.id)) {
+    quizSessionSeen.add(question.id);
+    markSeen(question.id);
+  }
+
+  const answered = quizAnswers.has(question.id);
+  const picked = answered ? quizAnswers.get(question.id) : -1;
 
   $('quizNum').textContent = quizIndex + 1;
   $('quizTotal').textContent = quizQuestions.length;
@@ -765,7 +1054,10 @@ function renderQuiz() {
   $('quizScore').textContent = correctCount;
   $('quizProgressBar').style.width = ((quizIndex) / quizQuestions.length * 100) + '%';
 
+  updateQuickfireTimerDisplay();
+
   const keys = ['क', 'ख', 'ग', 'घ', 'ङ'];
+  const isQuickfire = quizSubMode === 'quickfire';
 
   container.innerHTML = `
     <div class="quiz-card">
@@ -784,34 +1076,51 @@ function renderQuiz() {
           </button>`;
         }).join('')}
       </div>
-      ${answered ? `<div class="quiz-feedback">${picked === mcq.correctIndex
+      ${answered ? `<div class="quiz-feedback" role="status" aria-live="polite">${picked === mcq.correctIndex
         ? '✅ सही उत्तर!'
         : '❌ गलत — सही उत्तर: <b>' + escapeHtml(mcq.options[mcq.correctIndex]) + '</b>'}</div>` : ''}
     </div>
-    <div class="quiz-nav">
-      ${answered ? `<button class="quiz-next" id="quizNextBtn">${quizIndex === quizQuestions.length - 1 ? 'नतिजा हेर्नुहोस् →' : 'अर्को →'}</button>` : ''}
-    </div>
+    ${!isQuickfire ? `
+      <div class="quiz-nav">
+        ${answered ? `<button class="quiz-next" id="quizNextBtn">${quizIndex === quizQuestions.length - 1 ? 'नतिजा हेर्नुहोस् →' : 'अर्को →'}</button>` : ''}
+      </div>
+    ` : ''}
   `;
 
   container.querySelectorAll('[data-qi]').forEach(btn => {
     btn.onclick = () => {
       if (quizAnswers.has(question.id)) return;
-      quizAnswers.set(question.id, parseInt(btn.dataset.qi, 10));
-      renderQuiz();
+      const idx = parseInt(btn.dataset.qi, 10);
+      quizAnswers.set(question.id, idx);
+      const correct = idx === mcq.correctIndex;
+      recordAnswer(question.id, correct);
+      if (isQuickfire) {
+        stopQuickfireTimer();
+        if (correct) quickfireScore++;
+        renderQuiz();
+        scheduleAdvance(correct ? 700 : 1100);
+      } else {
+        renderQuiz();
+      }
     };
   });
 
   const nextBtn = $('quizNextBtn');
   if (nextBtn) nextBtn.onclick = () => { quizIndex++; renderQuiz(); };
+
+  if (isQuickfire && !answered) startQuickfireTimer();
+  else stopQuickfireTimer();
 }
 
 function renderQuizResult() {
+  stopQuickfireTimer();
   const correct = quizQuestions.filter(q => {
     const p = quizAnswers.get(q.question.id);
     return p !== undefined && p === q.mcq.correctIndex;
   }).length;
   const total = quizQuestions.length;
   const pct = Math.round(correct / total * 100);
+  const isQuickfire = quizSubMode === 'quickfire';
 
   let msg = '';
   if (pct >= 80) msg = '🎉 उत्कृष्ट!';
@@ -819,15 +1128,24 @@ function renderQuizResult() {
   else if (pct >= 40) msg = '💪 अझै अभ्यास चाहिन्छ।';
   else msg = '📚 अभ्यास जारी राख्नुहोस्।';
 
+  let extraMsg = '';
+  if (quizSubMode === 'daily10') extraMsg = '🎯 आजका १० प्रश्न सकियो! भोलि फेरि आउनुहोस्।';
+  else if (quizSubMode === 'weak') extraMsg = '💪 कमजोर प्रश्नको अभ्यास भयो।';
+  else if (isQuickfire) {
+    const newBest = quickfireScore > quickfireBest;
+    if (newBest) {
+      quickfireBest = quickfireScore;
+      saveQuickfireBest();
+    }
+    extraMsg = newBest ? `🏆 नयाँ रेकर्ड! (${quickfireBest}/5)` : `🏅 सर्वोत्तम: ${quickfireBest}/5`;
+  }
+
   const wrong = quizQuestions.filter(q => {
     const p = quizAnswers.get(q.question.id);
     return p !== undefined && p !== q.mcq.correctIndex;
   });
 
   $('quizProgressBar').style.width = '100%';
-  $('quizNum').textContent = total;
-  $('quizTotal').textContent = total;
-  $('quizScore').textContent = correct;
 
   const container = $('quizCard');
   container.innerHTML = `
@@ -835,9 +1153,10 @@ function renderQuizResult() {
       <div class="score">${correct} / ${total}</div>
       <div class="score-label">${pct}% सही</div>
       <div class="msg">${msg}</div>
+      ${extraMsg ? `<div class="msg" style="color:var(--accent);font-size:13px">${extraMsg}</div>` : ''}
       <div class="actions">
-        <button class="btn-success" id="quizRestartBtn" style="padding:10px 20px">↺ फेरि सुरु</button>
-        <button class="btn-outline" id="quizExitBtn" style="padding:10px 20px">बाहिर निस्कने</button>
+        <button class="btn-success" id="quizRestartBtn">↺ फेरि सुरु</button>
+        <button class="btn-outline" id="quizExitBtn">बाहिर निस्कने</button>
       </div>
       ${wrong.length ? `
         <div class="quiz-review">
@@ -858,23 +1177,88 @@ function renderQuizResult() {
     </div>
   `;
 
-  $('quizRestartBtn').onclick = () => startQuiz();
+  $('quizRestartBtn').onclick = () => startQuiz(quizSubMode);
   $('quizExitBtn').onclick = () => exitQuiz();
 }
 
-function enterQuiz() {
-  quizMode = true;
-  updateModeUI();
-  startQuiz();
+function enterQuiz(subMode = 'normal') {
+  startQuiz(subMode);
 }
 function exitQuiz() {
+  cancelAdvance();
+  stopQuickfireTimer();
   quizMode = false;
   updateModeUI();
+  renderFilters();
   renderList();
+  updateStudyButtons();
 }
+
+// ========== Study buttons state ==========
+function updateStudyButtons() {
+  const dailyBtn = $('daily10Btn');
+  const weakBtn = $('weakBtn');
+  if (dailyBtn) {
+    const done = dailyStats.answered >= DAILY_GOAL;
+    dailyBtn.classList.toggle('daily-done', done);
+    dailyBtn.title = done ? '🎯 आजको लक्ष्य पूरा!' : 'आजका १० प्रश्न';
+  }
+  if (weakBtn) {
+    const weak = getWeakQuestions();
+    weakBtn.classList.toggle('weak-empty', !weak.length);
+    weakBtn.disabled = !weak.length;
+    weakBtn.title = weak.length ? `${weak.length} कमजोर प्रश्न` : 'कुनै कमजोर प्रश्न छैन';
+  }
+}
+
+// ========== Keyboard shortcuts ==========
+document.addEventListener('keydown', e => {
+  if (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA' || e.target.tagName === 'SELECT') {
+    if (e.key === 'Escape' && e.target === searchInput) { e.target.blur(); }
+    return;
+  }
+
+  const dialogOpen = document.querySelector('.modal-overlay.open');
+  if (dialogOpen && e.key === 'Escape') { const cm = $('cacheModal'); if (dialogOpen === cm) closeCacheModal(); else if (dialogOpen === modal) closeModal(); return; }
+  if (dialogOpen) return;
+  if (e.key === 'Escape') {
+    const drawer = $('datasetDrawer');
+    if (drawer && drawer.classList.contains('open')) {
+      closeDrawer();
+      e.preventDefault();
+      return;
+    }
+  }
+
+  if (quizMode) {
+    if (e.key === 'Enter') {
+      const nextBtn = document.getElementById('quizNextBtn');
+      if (nextBtn) { nextBtn.click(); e.preventDefault(); }
+    } else if (['1', '2', '3', '4'].includes(e.key)) {
+      const optBtns = document.querySelectorAll('.quiz-opt:not(:disabled)');
+      const idx = parseInt(e.key, 10) - 1;
+      if (optBtns[idx]) { optBtns[idx].click(); e.preventDefault(); }
+    }
+  } else {
+    if (e.key === 'Escape') {
+      if (searchInput.value) {
+        searchInput.value = '';
+        clearSearch.style.display = 'none';
+        currentPage = 1;
+        renderList();
+        e.preventDefault();
+      }
+    } else if (e.key === '/' && document.activeElement !== searchInput) {
+      searchInput.focus();
+      e.preventDefault();
+    }
+  }
+});
 
 // ========== Init ==========
 document.addEventListener('DOMContentLoaded', async () => {
+  loadProgress();
+
   searchInput.addEventListener('input', () => {
     clearSearch.style.display = searchInput.value ? 'block' : 'none';
     currentPage = 1; renderList();
@@ -894,14 +1278,33 @@ document.addEventListener('DOMContentLoaded', async () => {
   $('exportBtn').addEventListener('click', exportData);
   $('importFile').addEventListener('change', importData);
 
-  $('datasetToggle').addEventListener('click', toggleDatasetPanel);
+  // Drawer wiring
+  $('datasetPill').addEventListener('click', openDrawer);
+  $('drawerClose').addEventListener('click', closeDrawer);
+  $('drawerOverlay').addEventListener('click', closeDrawer);
   $('datasetRefresh').addEventListener('click', refreshDatasets);
 
+  // Cache modal
   $('clearCacheBtn').addEventListener('click', openCacheClearModal);
   $('cacheCancelBtn').addEventListener('click', closeCacheModal);
   $('cacheClearBtn').addEventListener('click', clearSelectedCaches);
   $('cacheHardReset').addEventListener('click', e => { e.preventDefault(); hardResetAll(); });
   $('cacheModal').addEventListener('click', e => { if (e.target === $('cacheModal')) closeCacheModal(); });
+
+  // Study buttons
+  $('daily10Btn').addEventListener('click', () => enterQuiz('daily10'));
+  $('weakBtn').addEventListener('click', () => enterQuiz('weak'));
+  $('quickfireBtn').addEventListener('click', () => enterQuiz('quickfire'));
+
+  $('shuffleBtn').addEventListener('click', () => {
+    shuffleOrder = null;
+    sortMode = 'random';
+    syncSortUI();
+    try { localStorage.setItem(SORT_KEY, 'random'); } catch (err) {}
+    currentPage = 1;
+    renderList();
+    showToast('🎲 पुनः मिसाइयो');
+  });
 
   syncSortUI();
   $('sortSelect').addEventListener('change', e => {
@@ -921,19 +1324,25 @@ document.addEventListener('DOMContentLoaded', async () => {
   document.querySelectorAll('.mode-tab').forEach(tab => {
     tab.addEventListener('click', () => {
       const wantQuiz = tab.dataset.mode === 'quiz';
-      if (wantQuiz && !quizMode) enterQuiz();
+      if (wantQuiz && !quizMode) enterQuiz('normal');
       else if (!wantQuiz && quizMode) exitQuiz();
     });
   });
 
-  $('quizRestartTop').addEventListener('click', () => { if (quizMode) startQuiz(); });
+  $('quizRestartTop').addEventListener('click', () => { if (quizMode) startQuiz(quizSubMode); });
 
-  clearOldCache();
   loadUserQuestions();
   loadBookmarks();
   showSkeleton();
+  updateStatsBar();
 
-  $('datasetCount').textContent = '…';
+  // Restore last dataset
+  try {
+    const last = localStorage.getItem(LAST_DATASET_KEY);
+    if (last) activeSource = last;
+  } catch (e) {}
+
+  $('datasetPillText').textContent = '…';
   $('datasetBody').innerHTML = '<div class="dataset-empty">GitHub बाट फाइल सूची लोड हुँदै…</div>';
 
   try {
@@ -942,12 +1351,14 @@ document.addEventListener('DOMContentLoaded', async () => {
     await loadDirectJsonFiles();
     renderFilters();
     renderList();
+    updateStatsBar();
+    updateStudyButtons();
     if (fileQuestions.length) {
-      showToast(`✅ ${fileQuestions.length} प्रश्न लोड भयो (${DATASETS.length} फाइल)`);
+      showToast(`✅ ${fileQuestions.length} प्रश्न लोड भयो`, false, 'success');
     }
   } catch (e) {
     listContainer.innerHTML = '';
     $('datasetBody').innerHTML = '<div class="dataset-empty" style="color:var(--danger)">लोड त्रुटि: ' + escapeHtml((e && e.message) || e) + '</div>';
-    showToast('लोड गर्दा त्रुटि: ' + ((e && e.message) || e), true);
+    showToast('लोड गर्दा त्रुटि', true);
   }
 });
