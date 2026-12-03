@@ -18,6 +18,167 @@ const CONFIG = {
   }
 };
 
+// ═════════════════════════════════════════════════════════════════════
+// ENCRYPTION SUPPORT — AES-GCM + PBKDF2-SHA256 (Web Crypto)
+// ═════════════════════════════════════════════════════════════════════
+const ENC_FMT = 'loksewa-enc-v1';
+const SESSION_PWD_KEY = 'loksewa_session_pwd';
+
+let sessionPassword = null;             // cached for the current tab
+const derivedKeyCache = new Map();      // "salt|iterations" -> CryptoKey
+let passwordPromptCancelled = false;    // per load; reset in loadDirectJsonFiles
+
+function loadSessionPassword() {
+  try { sessionPassword = sessionStorage.getItem(SESSION_PWD_KEY) || null; } catch (e) {}
+}
+function saveSessionPassword(pwd) {
+  sessionPassword = pwd;
+  try { sessionStorage.setItem(SESSION_PWD_KEY, pwd); } catch (e) {}
+}
+function clearSessionPassword() {
+  sessionPassword = null;
+  derivedKeyCache.clear();
+  try { sessionStorage.removeItem(SESSION_PWD_KEY); } catch (e) {}
+}
+
+function isEncrypted(raw) {
+  return raw && typeof raw === 'object' && !Array.isArray(raw) &&
+         raw.fmt === ENC_FMT && typeof raw.data === 'string';
+}
+
+function base64ToBytes(b64) {
+  const bin = atob(b64);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  return bytes;
+}
+
+async function deriveKey(password, saltB64, iterations) {
+  const cacheKey = saltB64 + '|' + iterations;
+  if (derivedKeyCache.has(cacheKey)) return derivedKeyCache.get(cacheKey);
+
+  const enc = new TextEncoder();
+  const salt = base64ToBytes(saltB64);
+  const baseKey = await crypto.subtle.importKey(
+    'raw', enc.encode(password), 'PBKDF2', false, ['deriveKey']
+  );
+  const key = await crypto.subtle.deriveKey(
+    { name: 'PBKDF2', salt, iterations, hash: 'SHA-256' },
+    baseKey,
+    { name: 'AES-GCM', length: 256 },
+    false,
+    ['decrypt']
+  );
+  derivedKeyCache.set(cacheKey, key);
+  return key;
+}
+
+async function decryptPayload(payload, password) {
+  if (!crypto || !crypto.subtle) throw new Error('Web Crypto उपलब्ध छैन — HTTPS आवश्यक');
+  if (payload.alg !== 'AES-GCM')    throw new Error('असमर्थित एल्गोरिदम: ' + payload.alg);
+  if (payload.kdf !== 'PBKDF2-SHA256') throw new Error('असमर्थित KDF: ' + payload.kdf);
+
+  const iterations = parseInt(payload.iter, 10) || 200000;
+  const key = await deriveKey(password, payload.salt, iterations);
+  const iv  = base64ToBytes(payload.iv);
+  const data = base64ToBytes(payload.data);
+
+  let plain;
+  try {
+    plain = await crypto.subtle.decrypt({ name: 'AES-GCM', iv }, key, data);
+  } catch (e) {
+    throw new Error('गलत पासवर्ड');
+  }
+  return JSON.parse(new TextDecoder().decode(plain));
+}
+
+function promptPassword(fileLabel, isRetry) {
+  return new Promise((resolve, reject) => {
+    const m       = $('passwordModal');
+    const input   = $('passwordInput');
+    const errEl   = $('passwordError');
+    const labelEl = $('passwordFileLabel');
+    const okBtn   = $('passwordOk');
+    const cancel  = $('passwordCancel');
+
+    if (!m || !input || !okBtn) {
+      const pwd = window.prompt((isRetry ? 'गलत पासवर्ड — ' : '') + 'पासवर्ड:');
+      if (pwd) resolve(pwd); else reject(new Error('रद्द'));
+      return;
+    }
+
+    input.value = '';
+    errEl.style.display = 'none';
+    errEl.textContent = '';
+    if (isRetry) {
+      errEl.textContent = 'गलत पासवर्ड — फेरि प्रयास गर्नुहोस्';
+      errEl.style.display = 'block';
+    }
+    if (labelEl) labelEl.textContent = fileLabel ? 'फाइल: ' + fileLabel : '';
+
+    m.classList.add('open');
+    setTimeout(() => input.focus(), 50);
+
+    let settled = false;
+    function cleanup() {
+      if (settled) return;
+      settled = true;
+      m.classList.remove('open');
+      okBtn.onclick = null;
+      cancel.onclick = null;
+      input.onkeydown = null;
+    }
+
+    okBtn.onclick = () => {
+      const pwd = input.value;
+      if (!pwd) {
+        errEl.textContent = 'कृपया पासवर्ड हाल्नुहोस्';
+        errEl.style.display = 'block';
+        return;
+      }
+      cleanup(); resolve(pwd);
+    };
+    cancel.onclick = () => { cleanup(); reject(new Error('रद्द')); };
+    input.onkeydown = e => {
+      if (e.key === 'Enter')  { e.preventDefault(); okBtn.click(); }
+      if (e.key === 'Escape') { e.preventDefault(); cancel.click(); }
+    };
+  });
+}
+
+async function decryptPayloadWithPrompt(raw, fileLabel) {
+  // Try cached password first
+  if (sessionPassword) {
+    try {
+      return await decryptPayload(raw, sessionPassword);
+    } catch (e) {
+      if (e.message !== 'गलत पासवर्ड') throw e;
+      clearSessionPassword();
+    }
+  }
+
+  // Prompt, up to 3 attempts
+  let lastErr = null;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    let pwd;
+    try {
+      pwd = await promptPassword(fileLabel, attempt > 0);
+    } catch (e) {
+      passwordPromptCancelled = true;
+      throw e;
+    }
+    try {
+      const result = await decryptPayload(raw, pwd);
+      saveSessionPassword(pwd);
+      return result;
+    } catch (e) {
+      lastErr = e;
+      if (e.message !== 'गलत पासवर्ड') throw e;
+    }
+  }
+  throw lastErr || new Error('पासवर्ड डिक्रिप्ट गर्न सकिएन');
+}
+
 // =====================================================================
 // App begins
 // =====================================================================
@@ -280,6 +441,7 @@ function clearSelectedCaches() {
     try { localStorage.removeItem(BOOKMARK_KEY); cleared.push('बुकमार्क'); } catch (e) {}
   }
   if (selected.has('data')) {
+    clearSessionPassword();
     try { if (typeof caches !== 'undefined') caches.delete(DATA_CACHE); } catch (e) {}
     try {
       Object.keys(localStorage)
@@ -312,6 +474,7 @@ function clearSelectedCaches() {
 
 function hardResetAll() {
   if (!confirm('⚠️ सबै localStorage डेटा मेटिन्छ। फिर्ता हुँदैन। अगाडि बढ्ने?')) return;
+  clearSessionPassword();
   try { if (typeof caches !== 'undefined') caches.delete(DATA_CACHE); } catch (e) {}
   try { Object.keys(localStorage).forEach(k => localStorage.removeItem(k)); } catch (e) {}
   closeCacheModal();
@@ -394,7 +557,6 @@ function shuffleInPlace(arr) {
 }
 
 function buildMcq(q, pool) {
-  // 1) Use real options if the dataset supplies them
   if (Array.isArray(q.options) && q.options.length >= 2) {
     let idx = (typeof q.answerIndex === 'number' &&
                q.answerIndex >= 0 && q.answerIndex < q.options.length) ? q.answerIndex : -1;
@@ -404,7 +566,6 @@ function buildMcq(q, pool) {
     if (idx !== -1) return { options: [...q.options], correctIndex: idx };
   }
 
-  // 2) Otherwise build 3 distractors from other questions' answers
   const seen = new Set([q.answer]);
   const candidates = shuffleInPlace(
     pool.filter(x => x.id !== q.id && x.answer && !seen.has(x.answer))
@@ -472,7 +633,6 @@ function loadUserQuestions() {
   } catch (e) { userQuestions = []; }
 }
 function saveUserQuestions() { try { localStorage.setItem(USER_KEY, JSON.stringify(userQuestions)); } catch (e) {} }
-// Moves progress saved under old position-based ids (universe_12) to the new stable ids
 function migrateLegacyIds() {
   const current = new Set(fileQuestions.map(q => q.id));
   const map = new Map();
@@ -491,32 +651,81 @@ function migrateLegacyIds() {
 
 function rebuildAll() { allQuestions = [...userQuestions, ...fileQuestions]; shuffleOrder = null; }
 
-// ========== Load JSON files ==========
+// ========== Load JSON files (encryption-aware) ==========
 async function loadDirectJsonFiles() {
+  passwordPromptCancelled = false;
   datasetStatus = DATASETS.map(ds => ({ ...ds, count: 0, ok: null, pending: true }));
   renderDatasetStatus();
 
-  const results = await Promise.all(DATASETS.map(async ds => {
+  // 1) Fetch all files in parallel
+  const fetched = await Promise.all(DATASETS.map(async ds => {
     try {
       const { raw, fromCache } = await fetchDatasetJson(ds.url);
-      if (!Array.isArray(raw)) {
-        const s = datasetStatus.find(x => x.key === ds.key);
-        if (s) { s.ok = false; s.error = 'JSON array होइन'; s.pending = false; }
-        return [];
-      }
-      const qs = raw.map((item, i) => normalize(item, ds.key, i, false)).filter(Boolean);
-      const idCount = {};                                   // same question twice in one file -> distinct ids
-      qs.forEach(q => { idCount[q.id] = (idCount[q.id] || 0) + 1; if (idCount[q.id] > 1) q.id += '-' + idCount[q.id]; });
-      const s = datasetStatus.find(x => x.key === ds.key);
-      if (s) { s.ok = true; s.count = qs.length; s.pending = false; s.fromCache = fromCache; }
-      return qs;
+      return { ds, raw, fromCache, error: null };
     } catch (e) {
-      const s = datasetStatus.find(x => x.key === ds.key);
-      if (s) { s.ok = false; s.error = (e && e.message) || 'failed'; s.pending = false; }
-      return [];
+      return { ds, raw: null, fromCache: false, error: e };
     }
   }));
-  fileQuestions = results.flat();
+
+  // 2) Process sequentially (password prompts must not race)
+  const allQs = [];
+  for (const item of fetched) {
+    const s = datasetStatus.find(x => x.key === item.ds.key);
+
+    if (item.error) {
+      if (s) { s.ok = false; s.error = (item.error && item.error.message) || 'failed'; s.pending = false; }
+      continue;
+    }
+
+    let data = item.raw;
+    let encrypted = false;
+
+    if (isEncrypted(item.raw)) {
+      if (passwordPromptCancelled) {
+        if (s) { s.ok = false; s.error = 'पासवर्ड रद्द गरियो'; s.pending = false; }
+        continue;
+      }
+      encrypted = true;
+      const fileName = (item.ds.url || '').split('/').pop() || item.ds.key;
+      const label    = item.ds.label ? `${fileName} (${item.ds.label})` : fileName;
+      if (s) { s.pending = true; s.decrypting = true; }
+      renderDatasetStatus();
+
+      try {
+        data = await decryptPayloadWithPrompt(item.raw, label);
+      } catch (e) {
+        if (s) {
+          s.ok = false;
+          s.error = (e && e.message) || 'decryption failed';
+          s.pending = false;
+          s.decrypting = false;
+        }
+        renderDatasetStatus();
+        continue;
+      }
+    }
+
+    if (!Array.isArray(data)) {
+      if (s) { s.ok = false; s.error = 'JSON array होइन'; s.pending = false; s.decrypting = false; }
+      continue;
+    }
+
+    const qs = data.map((itm, i) => normalize(itm, item.ds.key, i, false)).filter(Boolean);
+    const idCount = {};
+    qs.forEach(q => { idCount[q.id] = (idCount[q.id] || 0) + 1; if (idCount[q.id] > 1) q.id += '-' + idCount[q.id]; });
+
+    if (s) {
+      s.ok = true;
+      s.count = qs.length;
+      s.pending = false;
+      s.fromCache = item.fromCache;
+      s.encrypted = encrypted;
+      s.decrypting = false;
+    }
+    allQs.push(...qs);
+  }
+
+  fileQuestions = allQs;
   rebuildAll();
   migrateLegacyIds();
   renderDatasetStatus();
@@ -538,7 +747,6 @@ function renderDatasetStatus() {
   const userQs = userQuestions.length;
   const sourceLabel = { github: '🐙 GitHub', cache: '💾 cache' }[SOURCE_USED] || null;
 
-  // Empty
   if (total === 0) {
     const tried = SOURCE_ERRORS.map(e =>
       `<div style="font-size:11px;color:var(--muted);margin:3px 0">• <b>${escapeHtml(e.source)}</b>: ${escapeHtml(e.error)}</div>`
@@ -554,7 +762,6 @@ function renderDatasetStatus() {
     return;
   }
 
-  // Pill
   if (pendingCount > 0) {
     pillText.textContent = `… ${total - pendingCount}/${total}`;
     pill.className = 'dataset-pill partial';
@@ -577,13 +784,23 @@ function renderDatasetStatus() {
   const rows = datasetStatus.map(s => {
     const fileName = s.file || s.url || s.key;
     const shortName = fileName.split('/').pop() || fileName;
-    let cls = 'ok', countText;
-    if (s.pending) { cls = ''; countText = '⏳'; }
-    else if (s.ok) { cls = 'ok'; countText = s.count + ' प्रश्न'; }
-    else { cls = 'fail'; countText = s.error || 'failed'; }
+    let cls = 'ok', countText, icon;
+    if (s.pending) {
+      cls = '';
+      countText = s.decrypting ? '🔒 decrypting…' : '⏳';
+      icon = s.decrypting ? '🔒' : '⏳';
+    } else if (s.ok) {
+      cls = 'ok';
+      countText = s.count + ' प्रश्न' + (s.encrypted ? ' 🔓' : '');
+      icon = s.icon || '📄';
+    } else {
+      cls = 'fail';
+      countText = s.error || 'failed';
+      icon = s.encrypted ? '🔒' : '❌';
+    }
     return `
       <div class="dataset-row ${cls}">
-        <span class="ds-icon">${s.ok ? (s.icon || '📄') : s.pending ? '⏳' : '❌'}</span>
+        <span class="ds-icon">${icon}</span>
         <div class="ds-info">
           <div class="ds-label">${escapeHtml(s.label)}</div>
           <div class="ds-file">${escapeHtml(shortName)}</div>
@@ -978,7 +1195,7 @@ function startQuiz(subMode = 'normal') {
 }
 
 let advanceTimer = null;
-function scheduleAdvance(ms) {                 // moves to the next quiz question; cancelled on exit/restart
+function scheduleAdvance(ms) {
   clearTimeout(advanceTimer);
   advanceTimer = setTimeout(() => { advanceTimer = null; quizIndex++; renderQuiz(); }, ms);
 }
@@ -1219,7 +1436,14 @@ document.addEventListener('keydown', e => {
   }
 
   const dialogOpen = document.querySelector('.modal-overlay.open');
-  if (dialogOpen && e.key === 'Escape') { const cm = $('cacheModal'); if (dialogOpen === cm) closeCacheModal(); else if (dialogOpen === modal) closeModal(); return; }
+  if (dialogOpen && e.key === 'Escape') {
+    const cm = $('cacheModal');
+    const pm = $('passwordModal');
+    if (dialogOpen === cm) closeCacheModal();
+    else if (dialogOpen === modal) closeModal();
+    else if (dialogOpen === pm) $('passwordCancel').click();
+    return;
+  }
   if (dialogOpen) return;
   if (e.key === 'Escape') {
     const drawer = $('datasetDrawer');
@@ -1258,6 +1482,7 @@ document.addEventListener('keydown', e => {
 // ========== Init ==========
 document.addEventListener('DOMContentLoaded', async () => {
   loadProgress();
+  loadSessionPassword();
 
   searchInput.addEventListener('input', () => {
     clearSearch.style.display = searchInput.value ? 'block' : 'none';
