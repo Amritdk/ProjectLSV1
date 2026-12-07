@@ -19,14 +19,13 @@ const CONFIG = {
 };
 
 // ═════════════════════════════════════════════════════════════════════
-// ENCRYPTION SUPPORT — AES-GCM + PBKDF2-SHA256 (Web Crypto)
+// ENCRYPTION — AES-GCM + PBKDF2-SHA256
 // ═════════════════════════════════════════════════════════════════════
 const ENC_FMT = 'loksewa-enc-v1';
 const SESSION_PWD_KEY = 'loksewa_session_pwd';
-
-let sessionPassword = null;             // cached for the current tab
-const derivedKeyCache = new Map();      // "salt|iterations" -> CryptoKey
-let passwordPromptCancelled = false;    // per load; reset in loadDirectJsonFiles
+let sessionPassword = null;
+const derivedKeyCache = new Map();
+let passwordPromptCancelled = false;
 
 function loadSessionPassword() {
   try { sessionPassword = sessionStorage.getItem(SESSION_PWD_KEY) || null; } catch (e) {}
@@ -40,73 +39,56 @@ function clearSessionPassword() {
   derivedKeyCache.clear();
   try { sessionStorage.removeItem(SESSION_PWD_KEY); } catch (e) {}
 }
-
 function isEncrypted(raw) {
   return raw && typeof raw === 'object' && !Array.isArray(raw) &&
          raw.fmt === ENC_FMT && typeof raw.data === 'string';
 }
-
 function base64ToBytes(b64) {
   const bin = atob(b64);
   const bytes = new Uint8Array(bin.length);
   for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
   return bytes;
 }
-
 async function deriveKey(password, saltB64, iterations) {
   const cacheKey = saltB64 + '|' + iterations;
   if (derivedKeyCache.has(cacheKey)) return derivedKeyCache.get(cacheKey);
-
   const enc = new TextEncoder();
   const salt = base64ToBytes(saltB64);
-  const baseKey = await crypto.subtle.importKey(
-    'raw', enc.encode(password), 'PBKDF2', false, ['deriveKey']
-  );
+  const baseKey = await crypto.subtle.importKey('raw', enc.encode(password), 'PBKDF2', false, ['deriveKey']);
   const key = await crypto.subtle.deriveKey(
     { name: 'PBKDF2', salt, iterations, hash: 'SHA-256' },
-    baseKey,
-    { name: 'AES-GCM', length: 256 },
-    false,
-    ['decrypt']
+    baseKey, { name: 'AES-GCM', length: 256 }, false, ['decrypt']
   );
   derivedKeyCache.set(cacheKey, key);
   return key;
 }
-
 async function decryptPayload(payload, password) {
   if (!crypto || !crypto.subtle) throw new Error('Web Crypto उपलब्ध छैन — HTTPS आवश्यक');
-  if (payload.alg !== 'AES-GCM')    throw new Error('असमर्थित एल्गोरिदम: ' + payload.alg);
+  if (payload.alg !== 'AES-GCM') throw new Error('असमर्थित एल्गोरिदम: ' + payload.alg);
   if (payload.kdf !== 'PBKDF2-SHA256') throw new Error('असमर्थित KDF: ' + payload.kdf);
-
   const iterations = parseInt(payload.iter, 10) || 200000;
   const key = await deriveKey(password, payload.salt, iterations);
-  const iv  = base64ToBytes(payload.iv);
+  const iv = base64ToBytes(payload.iv);
   const data = base64ToBytes(payload.data);
-
   let plain;
   try {
     plain = await crypto.subtle.decrypt({ name: 'AES-GCM', iv }, key, data);
-  } catch (e) {
-    throw new Error('गलत पासवर्ड');
-  }
+  } catch (e) { throw new Error('गलत पासवर्ड'); }
   return JSON.parse(new TextDecoder().decode(plain));
 }
-
 function promptPassword(fileLabel, isRetry) {
   return new Promise((resolve, reject) => {
-    const m       = $('passwordModal');
-    const input   = $('passwordInput');
-    const errEl   = $('passwordError');
+    const m = $('passwordModal');
+    const input = $('passwordInput');
+    const errEl = $('passwordError');
     const labelEl = $('passwordFileLabel');
-    const okBtn   = $('passwordOk');
-    const cancel  = $('passwordCancel');
-
+    const okBtn = $('passwordOk');
+    const cancel = $('passwordCancel');
     if (!m || !input || !okBtn) {
       const pwd = window.prompt((isRetry ? 'गलत पासवर्ड — ' : '') + 'पासवर्ड:');
       if (pwd) resolve(pwd); else reject(new Error('रद्द'));
       return;
     }
-
     input.value = '';
     errEl.style.display = 'none';
     errEl.textContent = '';
@@ -115,10 +97,8 @@ function promptPassword(fileLabel, isRetry) {
       errEl.style.display = 'block';
     }
     if (labelEl) labelEl.textContent = fileLabel ? 'फाइल: ' + fileLabel : '';
-
     m.classList.add('open');
     setTimeout(() => input.focus(), 50);
-
     let settled = false;
     function cleanup() {
       if (settled) return;
@@ -128,7 +108,6 @@ function promptPassword(fileLabel, isRetry) {
       cancel.onclick = null;
       input.onkeydown = null;
     }
-
     okBtn.onclick = () => {
       const pwd = input.value;
       if (!pwd) {
@@ -140,33 +119,24 @@ function promptPassword(fileLabel, isRetry) {
     };
     cancel.onclick = () => { cleanup(); reject(new Error('रद्द')); };
     input.onkeydown = e => {
-      if (e.key === 'Enter')  { e.preventDefault(); okBtn.click(); }
+      if (e.key === 'Enter') { e.preventDefault(); okBtn.click(); }
       if (e.key === 'Escape') { e.preventDefault(); cancel.click(); }
     };
   });
 }
-
 async function decryptPayloadWithPrompt(raw, fileLabel) {
-  // Try cached password first
   if (sessionPassword) {
-    try {
-      return await decryptPayload(raw, sessionPassword);
-    } catch (e) {
+    try { return await decryptPayload(raw, sessionPassword); }
+    catch (e) {
       if (e.message !== 'गलत पासवर्ड') throw e;
       clearSessionPassword();
     }
   }
-
-  // Prompt, up to 3 attempts
   let lastErr = null;
   for (let attempt = 0; attempt < 3; attempt++) {
     let pwd;
-    try {
-      pwd = await promptPassword(fileLabel, attempt > 0);
-    } catch (e) {
-      passwordPromptCancelled = true;
-      throw e;
-    }
+    try { pwd = await promptPassword(fileLabel, attempt > 0); }
+    catch (e) { passwordPromptCancelled = true; throw e; }
     try {
       const result = await decryptPayload(raw, pwd);
       saveSessionPassword(pwd);
@@ -180,7 +150,7 @@ async function decryptPayloadWithPrompt(raw, fileLabel) {
 }
 
 // =====================================================================
-// App begins
+// App state
 // =====================================================================
 let DATASETS = [];
 let datasetStatus = [];
@@ -200,7 +170,7 @@ const LAST_DATASET_KEY = 'loksewa_last_dataset';
 const DAILY_GOAL = 20;
 const DEFAULT_CAT = 'General';
 const DATA_CACHE = 'loksewa-data-v1';
-const MANIFEST_TTL = 10 * 60 * 1000;      // reuse the file list for 10 min (GitHub API allows ~60 calls/hour)
+const MANIFEST_TTL = 10 * 60 * 1000;
 
 function cacheSet(name, value) {
   if (!CONFIG.USE_CACHE) return;
@@ -223,7 +193,6 @@ function githubTarget() {
   }
   return null;
 }
-
 function datasetFromName(name, i, used) {
   const base = name.replace(/\.json$/i, '');
   const meta = CONFIG.DATASET_META[base] || {};
@@ -232,7 +201,6 @@ function datasetFromName(name, i, used) {
   used.add(key);
   return { key, label: meta.label || base.replace(/[_-]+/g, ' '), icon: meta.icon, color: meta.color };
 }
-
 async function listGithubFolder(t) {
   const url = `https://api.github.com/repos/${t.owner}/${t.repo}/contents/${t.path}` +
     (t.branch ? `?ref=${encodeURIComponent(t.branch)}` : '');
@@ -253,7 +221,6 @@ async function listGithubFolder(t) {
   if (!list.length) throw new Error(`"${t.owner}/${t.repo}/${t.path}" मा कुनै .json भेटिएन`);
   return list;
 }
-
 async function loadManifest(force = false) {
   SOURCE_ERRORS = [];
   SOURCE_USED = null;
@@ -263,12 +230,10 @@ async function loadManifest(force = false) {
     DATASETS = [];
     return;
   }
-  let cached = null;                                 // { t: time saved, list }
+  let cached = null;
   try { const c = cacheGet('manifest'); cached = Array.isArray(c) ? { t: 0, list: c } : c; } catch (e) {}
   if (!force && cached && Array.isArray(cached.list) && cached.list.length && Date.now() - cached.t < MANIFEST_TTL) {
-    DATASETS = cached.list;
-    SOURCE_USED = 'cache';
-    return;
+    DATASETS = cached.list; SOURCE_USED = 'cache'; return;
   }
   try {
     const list = await listGithubFolder(gh);
@@ -280,12 +245,10 @@ async function loadManifest(force = false) {
     if (cached && Array.isArray(cached.list) && cached.list.length) { DATASETS = cached.list; SOURCE_USED = 'cache'; }
   }
 }
-
-// Fetch a dataset; keeps a copy (Cache API) and falls back to it when offline
 async function fetchDatasetJson(url) {
   const canCache = CONFIG.USE_CACHE && typeof caches !== 'undefined';
   try {
-    const res = await fetch(url, { cache: 'no-cache' });        // revalidates with ETag: 304 = no re-download
+    const res = await fetch(url, { cache: 'no-cache' });
     if (!res.ok) throw new Error('HTTP ' + res.status);
     if (canCache) { try { (await caches.open(DATA_CACHE)).put(url, res.clone()); } catch (e) {} }
     return { raw: await res.json(), fromCache: false };
@@ -308,11 +271,10 @@ let daily10Ids = [];
 let daily10Date = '';
 
 function todayStr() {
-  const d = new Date();                       // local date, so the day changes at local midnight
+  const d = new Date();
   const p = n => String(n).padStart(2, '0');
   return d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate());
 }
-
 function loadProgress() {
   try { questionStats = JSON.parse(localStorage.getItem(STATS_KEY)) || {}; } catch (e) { questionStats = {}; }
   try {
@@ -326,13 +288,10 @@ function loadProgress() {
     else { daily10Ids = []; daily10Date = ''; }
   } catch (e) { daily10Ids = []; daily10Date = ''; }
 }
-
 function saveQuestionStats() { try { localStorage.setItem(STATS_KEY, JSON.stringify(questionStats)); } catch (e) {} }
 function saveDailyStats() { try { localStorage.setItem(DAILY_KEY, JSON.stringify(dailyStats)); } catch (e) {} }
 function saveQuickfireBest() { try { localStorage.setItem(QUICKFIRE_KEY, String(quickfireBest)); } catch (e) {} }
 function saveDaily10() { try { localStorage.setItem(DAILY_10_KEY, JSON.stringify({ date: daily10Date, ids: daily10Ids })); } catch (e) {} }
-
-
 
 function pulseEl(el) {
   if (!el) return;
@@ -341,40 +300,31 @@ function pulseEl(el) {
   el.classList.add('pulse');
   setTimeout(() => el.classList.remove('pulse'), 500);
 }
-
 function updateStatsBar(pulseWhat) {
   const dailyEl = document.getElementById('statDaily');
   const dailyFill = document.getElementById('statDailyFill');
   const dailyItem = document.getElementById('statDailyItem');
   const accEl = document.getElementById('statAccuracy');
   const bmEl = document.getElementById('statBookmarks');
-
   const answered = dailyStats.answered;
   const done = answered >= DAILY_GOAL;
   if (dailyEl) dailyEl.textContent = `${answered}/${DAILY_GOAL}`;
   if (dailyFill) dailyFill.style.width = Math.min(100, (answered / DAILY_GOAL) * 100) + '%';
   if (dailyItem) dailyItem.classList.toggle('goal-done', done);
-
   if (accEl) {
     const acc = answered > 0 ? Math.round((dailyStats.correct / answered) * 100) : 0;
     accEl.textContent = acc + '%';
   }
   if (bmEl) bmEl.textContent = bookmarks.size;
-
   if (pulseWhat === 'daily') pulseEl(dailyEl);
   else if (pulseWhat === 'accuracy') pulseEl(accEl);
   else if (pulseWhat === 'bookmark') pulseEl(bmEl);
 }
-
 function recordAnswer(questionId, isCorrect) {
   if (dailyStats.date !== todayStr()) dailyStats = { date: todayStr(), answered: 0, correct: 0 };
   if (!questionStats[questionId]) questionStats[questionId] = { seen: 0, correct: 0, wrong: 0, lastSeen: 0 };
-  if (isCorrect) {
-    questionStats[questionId].correct++;
-    dailyStats.correct++;
-  } else {
-    questionStats[questionId].wrong++;
-  }
+  if (isCorrect) { questionStats[questionId].correct++; dailyStats.correct++; }
+  else { questionStats[questionId].wrong++; }
   questionStats[questionId].lastSeen = Date.now();
   dailyStats.answered++;
   if (!dailyStats.date) dailyStats.date = todayStr();
@@ -383,7 +333,6 @@ function recordAnswer(questionId, isCorrect) {
   updateStatsBar(isCorrect ? 'accuracy' : null);
   pulseEl(document.getElementById('statDaily'));
 }
-
 function markSeen(questionId) {
   if (!questionStats[questionId]) questionStats[questionId] = { seen: 0, correct: 0, wrong: 0, lastSeen: 0 };
   questionStats[questionId].seen++;
@@ -391,7 +340,7 @@ function markSeen(questionId) {
   saveQuestionStats();
 }
 
-// ═══ Drawer open / close ═══
+// ═══ Drawer ═══
 function openDrawer() {
   const drawer = $('datasetDrawer');
   const overlay = $('drawerOverlay');
@@ -409,14 +358,12 @@ function closeDrawer() {
   drawer.setAttribute('aria-hidden', 'true');
 }
 
-// ═══ Cache clear modal ═══
+// ═══ Cache modal ═══
 function openCacheClearModal() {
   document.getElementById('cacheCountUser').textContent = userQuestions.length;
   document.getElementById('cacheCountBookmarks').textContent = bookmarks.size;
   const defaults = { user: true, bookmarks: true, data: true, progress: false, prefs: false };
-  document.querySelectorAll('#cacheModal [data-cache]').forEach(cb => {
-    cb.checked = !!defaults[cb.dataset.cache];
-  });
+  document.querySelectorAll('#cacheModal [data-cache]').forEach(cb => { cb.checked = !!defaults[cb.dataset.cache]; });
   document.getElementById('cacheModal').classList.add('open');
 }
 function closeCacheModal() { document.getElementById('cacheModal').classList.remove('open'); }
@@ -425,14 +372,12 @@ function clearSelectedCaches() {
   const selected = new Set();
   document.querySelectorAll('#cacheModal [data-cache]:checked').forEach(cb => selected.add(cb.dataset.cache));
   if (!selected.size) return showToast('कृपया कम्तीमा एक विकल्प छान्नुहोस्', true);
-
   if (selected.has('user') && userQuestions.length > 0) {
     if (!confirm(`${userQuestions.length} प्रश्न स्थायी रूपमा मेटिन्छन्। पक्का हो?`)) return;
   }
   if (selected.has('progress')) {
     if (!confirm('तपाईंका दैनिक stats, प्रश्न इतिहास सबै मेटिन्छन्। पक्का हो?')) return;
   }
-
   const cleared = [];
   if (selected.has('user')) {
     try { localStorage.removeItem(USER_KEY); cleared.push('प्रश्न'); } catch (e) {}
@@ -444,9 +389,7 @@ function clearSelectedCaches() {
     clearSessionPassword();
     try { if (typeof caches !== 'undefined') caches.delete(DATA_CACHE); } catch (e) {}
     try {
-      Object.keys(localStorage)
-        .filter(k => k.startsWith(CACHE_PREFIX))
-        .forEach(k => localStorage.removeItem(k));
+      Object.keys(localStorage).filter(k => k.startsWith(CACHE_PREFIX)).forEach(k => localStorage.removeItem(k));
       cleared.push('डेटा cache');
     } catch (e) {}
   }
@@ -471,7 +414,6 @@ function clearSelectedCaches() {
   showToast(`✅ ${cleared.join(', ')} सफा भयो — reload हुँदैछ…`, false, 'success');
   setTimeout(() => location.reload(), 900);
 }
-
 function hardResetAll() {
   if (!confirm('⚠️ सबै localStorage डेटा मेटिन्छ। फिर्ता हुँदैन। अगाडि बढ्ने?')) return;
   clearSessionPassword();
@@ -488,7 +430,6 @@ let userQuestions = [];
 let allQuestions = [];
 let activeSource = 'all';
 let activeCategory = 'all';
-
 let quizMode = false;
 let quizSubMode = 'normal';
 let quizQuestions = [];
@@ -516,13 +457,20 @@ function escapeHtml(v) {
   return str(v).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
     .replace(/"/g, '&quot;').replace(/'/g, '&#039;');
 }
-
-function hashText(s) {                         // FNV-1a, short and stable
+function hashText(s) {
   let h = 0x811c9dc5;
   for (const ch of String(s)) { h ^= ch.codePointAt(0); h = Math.imul(h, 0x01000193); }
   return (h >>> 0).toString(36);
 }
-
+function normalizeForDupe(s) {
+  return String(s || '')
+    .toLowerCase()
+    .trim()
+    .replace(/[\u200B-\u200D\uFEFF]/g, '')
+    .replace(/\s+/g, ' ')
+    .replace(/[?!।.,;:…"'“”‘’()\[\]{}]+$/g, '')
+    .replace(/\s+/g, ' ');
+}
 function normalize(item, sourceFile, fallbackId, custom) {
   const question = str(item.question ?? item.q ?? item['प्रश्न']).trim();
   const answer = str(item.answer ?? item.a ?? item['उत्तर']).trim();
@@ -531,15 +479,16 @@ function normalize(item, sourceFile, fallbackId, custom) {
     id: custom ? fallbackId
       : item.id != null && str(item.id) ? `${sourceFile}_${str(item.id)}`
       : `${sourceFile}_h${hashText(question.toLowerCase().replace(/\s+/g, ' '))}`,
-    legacyId: custom ? undefined : `${sourceFile}_${str(item.id) || fallbackId}`,   // old position-based id
+    legacyId: custom ? undefined : `${sourceFile}_${str(item.id) || fallbackId}`,
     question, answer,
     category: str(item.category ?? item.cat ?? item['श्रेणी']).trim() || DEFAULT_CAT,
     sourceFile, custom: !!custom,
     options: Array.isArray(item.options) ? item.options : undefined,
-    answerIndex: typeof item.answerIndex === 'number' ? item.answerIndex : undefined
+    answerIndex: typeof item.answerIndex === 'number' ? item.answerIndex : undefined,
+    dupeKey: normalizeForDupe(question),
+    answerKey: normalizeForDupe(answer)
   };
 }
-
 function showToast(message, isError = false, variant = null) {
   toastEl.textContent = message;
   toastEl.className = 'toast show' + (isError ? ' error' : variant ? ' ' + variant : '');
@@ -547,7 +496,7 @@ function showToast(message, isError = false, variant = null) {
   showToast._t = setTimeout(() => { toastEl.className = 'toast'; }, 2200);
 }
 
-// ═══ Quiz helpers (Fisher–Yates shuffle + MCQ builder) ═══
+// ═══ Quiz helpers ═══
 function shuffleInPlace(arr) {
   for (let i = arr.length - 1; i > 0; i--) {
     const j = Math.floor(Math.random() * (i + 1));
@@ -555,21 +504,15 @@ function shuffleInPlace(arr) {
   }
   return arr;
 }
-
 function buildMcq(q, pool) {
   if (Array.isArray(q.options) && q.options.length >= 2) {
     let idx = (typeof q.answerIndex === 'number' &&
                q.answerIndex >= 0 && q.answerIndex < q.options.length) ? q.answerIndex : -1;
-    if (idx === -1) {
-      idx = q.options.findIndex(o => String(o).trim() === q.answer.trim());
-    }
+    if (idx === -1) idx = q.options.findIndex(o => String(o).trim() === q.answer.trim());
     if (idx !== -1) return { options: [...q.options], correctIndex: idx };
   }
-
   const seen = new Set([q.answer]);
-  const candidates = shuffleInPlace(
-    pool.filter(x => x.id !== q.id && x.answer && !seen.has(x.answer))
-  );
+  const candidates = shuffleInPlace(pool.filter(x => x.id !== q.id && x.answer && !seen.has(x.answer)));
   const distractors = [];
   for (const c of candidates) {
     if (seen.has(c.answer)) continue;
@@ -578,7 +521,6 @@ function buildMcq(q, pool) {
     if (distractors.length >= 3) break;
   }
   if (!distractors.length) return null;
-
   const options = shuffleInPlace([q.answer, ...distractors]);
   return { options, correctIndex: options.indexOf(q.answer) };
 }
@@ -587,9 +529,7 @@ function buildMcq(q, pool) {
 let sortMode = 'random';
 let shuffleOrder = null;
 try { sortMode = localStorage.getItem(SORT_KEY) || 'random'; } catch (e) {}
-
 function syncSortUI() { const sel = $('sortSelect'); if (sel) sel.value = sortMode; }
-
 function sortQuestions(list) {
   const arr = [...list];
   switch (sortMode) {
@@ -625,6 +565,62 @@ function toggleBookmark(id) {
   renderList();
 }
 
+// ========== Duplicate detection ==========
+let duplicateMap = new Map();
+let answerCount = new Map();
+let showDuplicatesOnly = false;
+
+function computeDuplicates() {
+  duplicateMap = new Map();
+  answerCount = new Map();
+  const qMap = new Map();
+  for (const q of allQuestions) {
+    if (!q.dupeKey) continue;
+    if (!qMap.has(q.dupeKey)) qMap.set(q.dupeKey, []);
+    qMap.get(q.dupeKey).push(q);
+    if (q.answerKey) answerCount.set(q.answerKey, (answerCount.get(q.answerKey) || 0) + 1);
+  }
+  let totalDupes = 0;
+  let conflictGroups = 0;
+  for (const [key, items] of qMap) {
+    if (items.length < 2) continue;
+    const answers = new Set(items.map(x => x.answerKey));
+    const conflict = answers.size > 1;
+    duplicateMap.set(key, { items, exact: !conflict, conflict });
+    totalDupes += items.length;
+    if (conflict) conflictGroups++;
+  }
+  const btn = $('dupesBtn');
+  const count = $('dupesCount');
+  if (btn && count) {
+    count.textContent = totalDupes;
+    btn.classList.toggle('zero', totalDupes === 0);
+    btn.title = totalDupes
+      ? `${duplicateMap.size} समूहमा ${totalDupes} दोहोरिएका प्रश्न` + (conflictGroups ? ` (${conflictGroups} मा अलग उत्तर)` : '')
+      : 'कुनै दोहोरिएको प्रश्न छैन';
+  }
+  return { total: totalDupes, groups: duplicateMap.size, conflicts: conflictGroups };
+}
+
+function deleteUserQuestion(id) {
+  const it = userQuestions.find(q => q.id === id);
+  if (!it) return;
+  if (!confirm(`यो प्रश्न मेट्ने?\n\n"${it.question}"\n\nयो फिर्ता हुँदैन।`)) return;
+  userQuestions = userQuestions.filter(q => q.id !== id);
+  saveUserQuestions();
+  if (bookmarks.has(id)) { bookmarks.delete(id); saveBookmarks(); }
+  if (questionStats[id]) { delete questionStats[id]; saveQuestionStats(); }
+  daily10Ids = daily10Ids.filter(x => x !== id);
+  saveDaily10();
+  rebuildAll();
+  renderFilters();
+  renderList();
+  renderDatasetStatus();
+  updateStudyButtons();
+  updateStatsBar('bookmark');
+  showToast('🗑️ प्रश्न मेटियो');
+}
+
 // ========== Storage ==========
 function loadUserQuestions() {
   try {
@@ -648,8 +644,11 @@ function migrateLegacyIds() {
   if (bmChanged) saveBookmarks();
   if (dailyChanged) saveDaily10();
 }
-
-function rebuildAll() { allQuestions = [...userQuestions, ...fileQuestions]; shuffleOrder = null; }
+function rebuildAll() {
+  allQuestions = [...userQuestions, ...fileQuestions];
+  shuffleOrder = null;
+  computeDuplicates();
+}
 
 // ========== Load JSON files (encryption-aware) ==========
 async function loadDirectJsonFiles() {
@@ -657,7 +656,6 @@ async function loadDirectJsonFiles() {
   datasetStatus = DATASETS.map(ds => ({ ...ds, count: 0, ok: null, pending: true }));
   renderDatasetStatus();
 
-  // 1) Fetch all files in parallel
   const fetched = await Promise.all(DATASETS.map(async ds => {
     try {
       const { raw, fromCache } = await fetchDatasetJson(ds.url);
@@ -667,19 +665,15 @@ async function loadDirectJsonFiles() {
     }
   }));
 
-  // 2) Process sequentially (password prompts must not race)
   const allQs = [];
   for (const item of fetched) {
     const s = datasetStatus.find(x => x.key === item.ds.key);
-
     if (item.error) {
       if (s) { s.ok = false; s.error = (item.error && item.error.message) || 'failed'; s.pending = false; }
       continue;
     }
-
     let data = item.raw;
     let encrypted = false;
-
     if (isEncrypted(item.raw)) {
       if (passwordPromptCancelled) {
         if (s) { s.ok = false; s.error = 'पासवर्ड रद्द गरियो'; s.pending = false; }
@@ -687,40 +681,26 @@ async function loadDirectJsonFiles() {
       }
       encrypted = true;
       const fileName = (item.ds.url || '').split('/').pop() || item.ds.key;
-      const label    = item.ds.label ? `${fileName} (${item.ds.label})` : fileName;
+      const label = item.ds.label ? `${fileName} (${item.ds.label})` : fileName;
       if (s) { s.pending = true; s.decrypting = true; }
       renderDatasetStatus();
-
-      try {
-        data = await decryptPayloadWithPrompt(item.raw, label);
-      } catch (e) {
-        if (s) {
-          s.ok = false;
-          s.error = (e && e.message) || 'decryption failed';
-          s.pending = false;
-          s.decrypting = false;
-        }
+      try { data = await decryptPayloadWithPrompt(item.raw, label); }
+      catch (e) {
+        if (s) { s.ok = false; s.error = (e && e.message) || 'decryption failed'; s.pending = false; s.decrypting = false; }
         renderDatasetStatus();
         continue;
       }
     }
-
     if (!Array.isArray(data)) {
       if (s) { s.ok = false; s.error = 'JSON array होइन'; s.pending = false; s.decrypting = false; }
       continue;
     }
-
     const qs = data.map((itm, i) => normalize(itm, item.ds.key, i, false)).filter(Boolean);
     const idCount = {};
     qs.forEach(q => { idCount[q.id] = (idCount[q.id] || 0) + 1; if (idCount[q.id] > 1) q.id += '-' + idCount[q.id]; });
-
     if (s) {
-      s.ok = true;
-      s.count = qs.length;
-      s.pending = false;
-      s.fromCache = item.fromCache;
-      s.encrypted = encrypted;
-      s.decrypting = false;
+      s.ok = true; s.count = qs.length; s.pending = false;
+      s.fromCache = item.fromCache; s.encrypted = encrypted; s.decrypting = false;
     }
     allQs.push(...qs);
   }
@@ -732,13 +712,12 @@ async function loadDirectJsonFiles() {
   if (datasetStatus.some(s => s.fromCache)) showToast('📴 Offline — सेभ गरिएका प्रश्न देखाइँदैछ');
 }
 
-// ========== Loaded Datasets — drawer + pill ==========
+// ========== Dataset drawer ==========
 function renderDatasetStatus() {
   const body = $('datasetBody');
   const pillText = $('datasetPillText');
   const pill = $('datasetPill');
   if (!body || !pillText || !pill) return;
-
   const total = datasetStatus.length;
   const okCount = datasetStatus.filter(s => s.ok === true).length;
   const failCount = datasetStatus.filter(s => s.ok === false).length;
@@ -761,22 +740,13 @@ function renderDatasetStatus() {
       </div>`;
     return;
   }
-
-  if (pendingCount > 0) {
-    pillText.textContent = `… ${total - pendingCount}/${total}`;
-    pill.className = 'dataset-pill partial';
-  } else if (failCount === total) {
-    pillText.textContent = `0/${total}`;
-    pill.className = 'dataset-pill none';
-  } else {
-    pillText.textContent = `${okCount}/${total}`;
-    pill.className = 'dataset-pill' + (failCount > 0 ? ' partial' : '');
-  }
+  if (pendingCount > 0) { pillText.textContent = `… ${total - pendingCount}/${total}`; pill.className = 'dataset-pill partial'; }
+  else if (failCount === total) { pillText.textContent = `0/${total}`; pill.className = 'dataset-pill none'; }
+  else { pillText.textContent = `${okCount}/${total}`; pill.className = 'dataset-pill' + (failCount > 0 ? ' partial' : ''); }
 
   const sourceBadge = sourceLabel
     ? `<div style="padding:6px 16px;font-size:11px;color:var(--muted);border-bottom:1px solid var(--border)">स्रोत: ${sourceLabel}</div>`
     : '';
-
   const summary = `<div style="padding:8px 16px;font-size:11px;color:var(--muted);background:rgba(141,191,107,0.04);border-bottom:1px solid var(--border)">
     ${okCount}/${total} फाइल · ${totalFileQs} प्रश्न
   </div>`;
@@ -791,7 +761,8 @@ function renderDatasetStatus() {
       icon = s.decrypting ? '🔒' : '⏳';
     } else if (s.ok) {
       cls = 'ok';
-      countText = s.count + ' प्रश्न' + (s.encrypted ? ' 🔓' : '');
+      const fileDupes = fileQuestions.filter(q => q.sourceFile === s.key && q.dupeKey && duplicateMap.has(q.dupeKey)).length;
+      countText = s.count + ' प्रश्न' + (s.encrypted ? ' 🔓' : '') + (fileDupes ? ` · 🔁 ${fileDupes}` : '');
       icon = s.icon || '📄';
     } else {
       cls = 'fail';
@@ -818,7 +789,6 @@ function renderDatasetStatus() {
       </div>
       <span class="ds-count">${userQs} प्रश्न</span>
     </div>` : '';
-
   body.innerHTML = sourceBadge + summary + rows + userRow;
 }
 
@@ -842,9 +812,9 @@ async function refreshDatasets() {
 function buildDatasetSelect() {
   datasetSelect.innerHTML = '<option value="all">📁 सबै डाटासेटहरू</option>' +
     DATASETS.map(d => `<option value="${d.key}">${escapeHtml(d.icon + ' ' + d.label)}</option>`).join('');
+  if (activeSource !== 'all' && !DATASETS.some(d => d.key === activeSource)) activeSource = 'all';
   datasetSelect.value = activeSource;
 }
-
 function handleDatasetChange() {
   activeSource = datasetSelect.value;
   activeCategory = 'all';
@@ -854,7 +824,6 @@ function handleDatasetChange() {
   renderFilters();
   renderList();
 }
-
 function renderFilters() {
   const catMap = new Map();
   allQuestions.forEach(it => {
@@ -866,7 +835,6 @@ function renderFilters() {
     }
   });
   if (activeCategory !== 'all' && !catMap.has(activeCategory)) activeCategory = 'all';
-
   filtersContainer.innerHTML = '';
   const makeChip = (value, text, progress) => {
     const chip = document.createElement('button');
@@ -887,7 +855,6 @@ function renderFilters() {
     makeChip(cat, cat, s.seen > 0 ? `${s.seen}/${s.total}` : null);
   });
 }
-
 function buildModalCats() {
   catInput.innerHTML = DATASETS.map(d => {
     const cats = new Set([DEFAULT_CAT]);
@@ -904,7 +871,6 @@ const PAGE_PRESETS = [10, 20, 50, 100];
 let pageSize = loadPageSize();
 let currentPage = 1;
 let pageCount = 1;
-
 function loadPageSize() { try { const v = parseInt(localStorage.getItem(PAGE_SIZE_KEY), 10); if (v === 0 || (v >= 1 && v <= 500)) return v; } catch (e) {} return 20; }
 function savePageSize() { try { localStorage.setItem(PAGE_SIZE_KEY, String(pageSize)); } catch (e) {} }
 function syncPageSizeUI() {
@@ -915,7 +881,6 @@ function syncPageSizeUI() {
   if (sel.value === 'custom') cus.value = pageSize;
 }
 function afterPageSizeChange(syncUI) { currentPage = 1; savePageSize(); if (syncUI) syncPageSizeUI(); renderList(); }
-
 function renderPager(total, pages, start, count) {
   pageCount = pages;
   const info = $('rangeInfo');
@@ -952,12 +917,8 @@ function setupPaging() {
     el.addEventListener('change', onPagerChange);
   });
 }
-
 function showSkeleton() {
-  listContainer.innerHTML =
-    '<div class="skeleton-card"></div>' +
-    '<div class="skeleton-card"></div>' +
-    '<div class="skeleton-card"></div>';
+  listContainer.innerHTML = '<div class="skeleton-card"></div><div class="skeleton-card"></div><div class="skeleton-card"></div>';
   emptyContainer.style.display = 'none';
   totalCountEl.textContent = '…';
   shownCountEl.textContent = '…';
@@ -971,8 +932,13 @@ function renderList() {
     (activeSource === 'all' || it.sourceFile === activeSource) &&
     (activeCategory === 'all' || it.category === activeCategory) &&
     (!showBookmarksOnly || bookmarks.has(it.id)) &&
+    (!showDuplicatesOnly || (it.dupeKey && duplicateMap.has(it.dupeKey))) &&
     (!query || it.question.toLowerCase().includes(query) || it.answer.toLowerCase().includes(query) || it.category.toLowerCase().includes(query)));
-  filtered = sortQuestions(filtered);
+  if (showDuplicatesOnly) {
+    filtered.sort((a, b) => (a.dupeKey || '').localeCompare(b.dupeKey || '') || a.id.localeCompare(b.id));
+  } else {
+    filtered = sortQuestions(filtered);
+  }
   totalCountEl.textContent = allQuestions.length;
   shownCountEl.textContent = filtered.length;
   listContainer.innerHTML = '';
@@ -981,6 +947,7 @@ function renderList() {
     emptyContainer.style.display = 'block';
     let emptyMsg;
     if (showBookmarksOnly) emptyMsg = '⭐ अहिलेसम्म कुनै बुकमार्क छैन।<br><small>प्रश्नको ★ थिचेर बुकमार्क गर्नुहोस्।</small>';
+    else if (showDuplicatesOnly) emptyMsg = '🎉 कुनै दोहोरिएको प्रश्न छैन!';
     else if (query) emptyMsg = `🔍 "${escapeHtml(query)}" को लागि कुनै प्रश्न भेटिएन।<br><small>अर्को शब्द वा ✕ थिच्नुहोस्।</small>`;
     else if (activeCategory !== 'all') emptyMsg = `📂 "${escapeHtml(activeCategory)}" श्रेणीमा कुनै प्रश्न छैन।<br><small>अर्को श्रेणी रोज्नुहोस्।</small>`;
     else if (activeSource !== 'all') {
@@ -1003,22 +970,51 @@ function renderList() {
   pageItems.forEach(it => {
     const ds = dsOf(it.sourceFile);
     const isBm = bookmarks.has(it.id);
+    const dupInfo = it.dupeKey ? duplicateMap.get(it.dupeKey) : null;
+    const isDup = !!dupInfo;
+    const isConflict = !!(dupInfo && dupInfo.conflict);
+
     const card = document.createElement('div');
-    card.className = 'card ' + (it.custom ? 'user-card' : '');
-    if (!it.custom && ds && ds.color) card.style.borderLeft = '4px solid ' + ds.color;
+    card.className = 'card ' + (it.custom ? 'user-card ' : '') + (isConflict ? 'conflict-card ' : isDup ? 'dupe-card ' : '');
+    if (!it.custom && ds && ds.color && !isDup) card.style.borderLeft = '4px solid ' + ds.color;
+
+    let sourcesLine = '';
+    if (isDup) {
+      const others = dupInfo.items.filter(x => x.id !== it.id);
+      const tag = others.map(x => {
+        const d = dsOf(x.sourceFile);
+        const icon = d ? d.icon + ' ' : (x.custom ? '✍️ ' : '📄 ');
+        const lbl = d ? d.label : (x.custom ? 'तपाईंको' : x.sourceFile);
+        return icon + lbl;
+      });
+      const uniq = [...new Set(tag)];
+      sourcesLine = `<div class="dupe-sources"><b>यो प्रश्न अरू पनि छ:</b> ${uniq.map(escapeHtml).join(' · ')}</div>`;
+    }
+
+    const badgeHtml = isDup
+      ? `<span class="dupe-badge ${isConflict ? 'conflict' : ''}" title="${isConflict ? 'अलग-अलग उत्तरहरू छन्' : 'ठ्याक्कै दोहोरिएको'}">${isConflict ? '⚠️' : '🔁'} ×${dupInfo.items.length}</span>`
+      : '';
+
     card.innerHTML = `
       <div class="card-top">
         <div class="q">${escapeHtml(it.question)}</div>
+        ${badgeHtml}
         <button class="bookmark-btn ${isBm ? 'active' : ''}" data-bm="1" aria-pressed="${isBm}" aria-label="बुकमार्क" title="${isBm ? 'बुकमार्क हटाउनुहोस्' : 'बुकमार्क गर्नुहोस्'}">${isBm ? '★' : '☆'}</button>
       </div>
       <div class="a">${escapeHtml(it.answer)}</div>
+      ${sourcesLine}
       <div class="meta">
         <div><span class="tag">${escapeHtml(it.category)}</span><span class="source-badge">${it.custom ? '✍️ ' : ''}${escapeHtml(ds ? ds.label : 'Custom')}</span></div>
-        <div class="actions">${it.custom ? '<button class="edit-btn" data-edit="1">✎ सम्पादन</button>' : ''}</div>
+        <div class="actions">
+          ${it.custom ? '<button class="edit-btn" data-edit="1">✎ सम्पादन</button>' : ''}
+          ${it.custom ? '<button class="delete-btn" data-del="1">🗑️</button>' : ''}
+        </div>
       </div>`;
     card.querySelector('[data-bm]').onclick = () => toggleBookmark(it.id);
     const edit = card.querySelector('[data-edit]');
     if (edit) edit.onclick = () => openEditModal(it.id);
+    const del = card.querySelector('[data-del]');
+    if (del) del.onclick = () => deleteUserQuestion(it.id);
     listContainer.appendChild(card);
   });
 }
@@ -1051,7 +1047,6 @@ function openEditModal(id) {
   setTimeout(() => { qInput.focus(); qInput.select(); }, 50);
 }
 function closeModal() { modal.classList.remove('open'); editingId = null; }
-
 function saveItem() {
   const q = qInput.value.trim(), a = aInput.value.trim();
   if (!q || !a) return showToast('कृपया प्रश्न र उत्तर दुवै भर्नुहोस्!', true);
@@ -1088,7 +1083,6 @@ function exportData() {
   URL.revokeObjectURL(url);
   showToast('JSON फाइल डाउनलोड गरियो!');
 }
-
 function importData(event) {
   const file = event.target.files[0]; if (!file) return;
   const reader = new FileReader();
@@ -1115,7 +1109,7 @@ function importData(event) {
   event.target.value = '';
 }
 
-// ========== QUIZ MODE ==========
+// ========== QUIZ ==========
 function updateModeUI() {
   document.body.classList.toggle('quiz-mode', quizMode);
   document.querySelectorAll('.mode-tab').forEach(tab => {
@@ -1125,7 +1119,6 @@ function updateModeUI() {
     if (el) el.disabled = quizMode;
   });
 }
-
 function buildQuizPool() {
   const query = searchInput.value.toLowerCase().trim();
   return allQuestions.filter(it =>
@@ -1134,7 +1127,6 @@ function buildQuizPool() {
     (!showBookmarksOnly || bookmarks.has(it.id)) &&
     (!query || it.question.toLowerCase().includes(query) || it.answer.toLowerCase().includes(query) || it.category.toLowerCase().includes(query)));
 }
-
 function getOrCreateDaily10() {
   if (daily10Date === todayStr() && daily10Ids.length === 10) {
     return allQuestions.filter(q => daily10Ids.includes(q.id));
@@ -1146,14 +1138,12 @@ function getOrCreateDaily10() {
   saveDaily10();
   return selected;
 }
-
 function getWeakQuestions() {
   const weakIds = Object.keys(questionStats).filter(id =>
     questionStats[id].wrong >= 2 && questionStats[id].wrong > questionStats[id].correct && allQuestions.some(q => q.id === id)
   );
   return allQuestions.filter(q => weakIds.includes(q.id));
 }
-
 function startQuiz(subMode = 'normal') {
   cancelAdvance();
   quizSubMode = subMode;
@@ -1163,13 +1153,23 @@ function startQuiz(subMode = 'normal') {
   else if (subMode === 'quickfire') pool = shuffleInPlace([...allQuestions]).slice(0, 10);
   else pool = buildQuizPool();
 
+  // Drop duplicates in pool (keep first occurrence)
+  if (subMode !== 'weak') {
+    const seenQ = new Set();
+    pool = pool.filter(q => {
+      if (!q.dupeKey) return true;
+      if (seenQ.has(q.dupeKey)) return false;
+      seenQ.add(q.dupeKey);
+      return true;
+    });
+  }
+
   if (!pool.length) {
     if (subMode === 'weak') showToast('🎉 कुनै कमजोर प्रश्न छैन!', false, 'success');
     else showToast('प्रश्न भेटिएन', true);
     quizMode = false; updateModeUI();
     return;
   }
-
   if (subMode !== 'quickfire') shuffleInPlace(pool);
   const built = [];
   const maxCount = subMode === 'quickfire' ? 5 : subMode === 'daily10' ? 10 : 20;
@@ -1183,7 +1183,6 @@ function startQuiz(subMode = 'normal') {
     quizMode = false; updateModeUI();
     return;
   }
-
   quizMode = true;
   quizQuestions = built;
   quizIndex = 0;
@@ -1200,11 +1199,7 @@ function scheduleAdvance(ms) {
   advanceTimer = setTimeout(() => { advanceTimer = null; quizIndex++; renderQuiz(); }, ms);
 }
 function cancelAdvance() { clearTimeout(advanceTimer); advanceTimer = null; }
-
-function stopQuickfireTimer() {
-  if (quickfireTimer) { clearInterval(quickfireTimer); quickfireTimer = null; }
-}
-
+function stopQuickfireTimer() { if (quickfireTimer) { clearInterval(quickfireTimer); quickfireTimer = null; } }
 function startQuickfireTimer() {
   stopQuickfireTimer();
   quickfireRemaining = 15;
@@ -1212,13 +1207,9 @@ function startQuickfireTimer() {
   quickfireTimer = setInterval(() => {
     quickfireRemaining--;
     updateQuickfireTimerDisplay();
-    if (quickfireRemaining <= 0) {
-      stopQuickfireTimer();
-      handleQuickfireTimeout();
-    }
+    if (quickfireRemaining <= 0) { stopQuickfireTimer(); handleQuickfireTimeout(); }
   }, 1000);
 }
-
 function updateQuickfireTimerDisplay() {
   const timerEl = $('quizTimer');
   if (!timerEl) return;
@@ -1231,7 +1222,6 @@ function updateQuickfireTimerDisplay() {
     timerEl.classList.remove('urgent');
   }
 }
-
 function handleQuickfireTimeout() {
   const item = quizQuestions[quizIndex];
   if (!item) return;
@@ -1245,24 +1235,16 @@ function handleQuickfireTimeout() {
 function renderQuiz() {
   const container = $('quizCard');
   if (!container) return;
-
-  if (quizIndex >= quizQuestions.length) {
-    renderQuizResult();
-    return;
-  }
-
+  if (quizIndex >= quizQuestions.length) { renderQuizResult(); return; }
   const { question, mcq } = quizQuestions[quizIndex];
   if (!quizSessionSeen.has(question.id)) {
     quizSessionSeen.add(question.id);
     markSeen(question.id);
   }
-
   const answered = quizAnswers.has(question.id);
   const picked = answered ? quizAnswers.get(question.id) : -1;
-
   $('quizNum').textContent = quizIndex + 1;
   $('quizTotal').textContent = quizQuestions.length;
-
   let correctCount = 0;
   quizAnswers.forEach((p, id) => {
     const item = quizQuestions.find(x => x.question.id === id);
@@ -1270,12 +1252,9 @@ function renderQuiz() {
   });
   $('quizScore').textContent = correctCount;
   $('quizProgressBar').style.width = ((quizIndex) / quizQuestions.length * 100) + '%';
-
   updateQuickfireTimerDisplay();
-
   const keys = ['क', 'ख', 'ग', 'घ', 'ङ'];
   const isQuickfire = quizSubMode === 'quickfire';
-
   container.innerHTML = `
     <div class="quiz-card">
       <div style="margin-bottom:10px"><span class="tag">${escapeHtml(question.category)}</span></div>
@@ -1303,7 +1282,6 @@ function renderQuiz() {
       </div>
     ` : ''}
   `;
-
   container.querySelectorAll('[data-qi]').forEach(btn => {
     btn.onclick = () => {
       if (quizAnswers.has(question.id)) return;
@@ -1321,10 +1299,8 @@ function renderQuiz() {
       }
     };
   });
-
   const nextBtn = $('quizNextBtn');
   if (nextBtn) nextBtn.onclick = () => { quizIndex++; renderQuiz(); };
-
   if (isQuickfire && !answered) startQuickfireTimer();
   else stopQuickfireTimer();
 }
@@ -1338,32 +1314,24 @@ function renderQuizResult() {
   const total = quizQuestions.length;
   const pct = Math.round(correct / total * 100);
   const isQuickfire = quizSubMode === 'quickfire';
-
   let msg = '';
   if (pct >= 80) msg = '🎉 उत्कृष्ट!';
   else if (pct >= 60) msg = '👍 राम्रो!';
   else if (pct >= 40) msg = '💪 अझै अभ्यास चाहिन्छ।';
   else msg = '📚 अभ्यास जारी राख्नुहोस्।';
-
   let extraMsg = '';
   if (quizSubMode === 'daily10') extraMsg = '🎯 आजका १० प्रश्न सकियो! भोलि फेरि आउनुहोस्।';
   else if (quizSubMode === 'weak') extraMsg = '💪 कमजोर प्रश्नको अभ्यास भयो।';
   else if (isQuickfire) {
     const newBest = quickfireScore > quickfireBest;
-    if (newBest) {
-      quickfireBest = quickfireScore;
-      saveQuickfireBest();
-    }
+    if (newBest) { quickfireBest = quickfireScore; saveQuickfireBest(); }
     extraMsg = newBest ? `🏆 नयाँ रेकर्ड! (${quickfireBest}/5)` : `🏅 सर्वोत्तम: ${quickfireBest}/5`;
   }
-
   const wrong = quizQuestions.filter(q => {
     const p = quizAnswers.get(q.question.id);
     return p !== undefined && p !== q.mcq.correctIndex;
   });
-
   $('quizProgressBar').style.width = '100%';
-
   const container = $('quizCard');
   container.innerHTML = `
     <div class="quiz-result">
@@ -1393,14 +1361,11 @@ function renderQuizResult() {
       ` : ''}
     </div>
   `;
-
   $('quizRestartBtn').onclick = () => startQuiz(quizSubMode);
   $('quizExitBtn').onclick = () => exitQuiz();
 }
 
-function enterQuiz(subMode = 'normal') {
-  startQuiz(subMode);
-}
+function enterQuiz(subMode = 'normal') { startQuiz(subMode); }
 function exitQuiz() {
   cancelAdvance();
   stopQuickfireTimer();
@@ -1411,7 +1376,7 @@ function exitQuiz() {
   updateStudyButtons();
 }
 
-// ========== Study buttons state ==========
+// ========== Study buttons ==========
 function updateStudyButtons() {
   const dailyBtn = $('daily10Btn');
   const weakBtn = $('weakBtn');
@@ -1431,10 +1396,9 @@ function updateStudyButtons() {
 // ========== Keyboard shortcuts ==========
 document.addEventListener('keydown', e => {
   if (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA' || e.target.tagName === 'SELECT') {
-    if (e.key === 'Escape' && e.target === searchInput) { e.target.blur(); }
+    if (e.key === 'Escape' && e.target === searchInput) e.target.blur();
     return;
   }
-
   const dialogOpen = document.querySelector('.modal-overlay.open');
   if (dialogOpen && e.key === 'Escape') {
     const cm = $('cacheModal');
@@ -1453,7 +1417,6 @@ document.addEventListener('keydown', e => {
       return;
     }
   }
-
   if (quizMode) {
     if (e.key === 'Enter') {
       const nextBtn = document.getElementById('quizNextBtn');
@@ -1503,23 +1466,29 @@ document.addEventListener('DOMContentLoaded', async () => {
   $('exportBtn').addEventListener('click', exportData);
   $('importFile').addEventListener('change', importData);
 
-  // Drawer wiring
   $('datasetPill').addEventListener('click', openDrawer);
   $('drawerClose').addEventListener('click', closeDrawer);
   $('drawerOverlay').addEventListener('click', closeDrawer);
   $('datasetRefresh').addEventListener('click', refreshDatasets);
 
-  // Cache modal
   $('clearCacheBtn').addEventListener('click', openCacheClearModal);
   $('cacheCancelBtn').addEventListener('click', closeCacheModal);
   $('cacheClearBtn').addEventListener('click', clearSelectedCaches);
   $('cacheHardReset').addEventListener('click', e => { e.preventDefault(); hardResetAll(); });
   $('cacheModal').addEventListener('click', e => { if (e.target === $('cacheModal')) closeCacheModal(); });
 
-  // Study buttons
   $('daily10Btn').addEventListener('click', () => enterQuiz('daily10'));
   $('weakBtn').addEventListener('click', () => enterQuiz('weak'));
   $('quickfireBtn').addEventListener('click', () => enterQuiz('quickfire'));
+
+  const dupesBtn = $('dupesBtn');
+  if (dupesBtn) dupesBtn.addEventListener('click', () => {
+    showDuplicatesOnly = !showDuplicatesOnly;
+    dupesBtn.classList.toggle('active', showDuplicatesOnly);
+    currentPage = 1;
+    renderList();
+    if (showDuplicatesOnly && duplicateMap.size === 0) showToast('🎉 कुनै दोहोरिएको प्रश्न छैन');
+  });
 
   $('shuffleBtn').addEventListener('click', () => {
     shuffleOrder = null;
@@ -1561,7 +1530,6 @@ document.addEventListener('DOMContentLoaded', async () => {
   showSkeleton();
   updateStatsBar();
 
-  // Restore last dataset
   try {
     const last = localStorage.getItem(LAST_DATASET_KEY);
     if (last) activeSource = last;
@@ -1578,9 +1546,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     renderList();
     updateStatsBar();
     updateStudyButtons();
-    if (fileQuestions.length) {
-      showToast(`✅ ${fileQuestions.length} प्रश्न लोड भयो`, false, 'success');
-    }
+    if (fileQuestions.length) showToast(`✅ ${fileQuestions.length} प्रश्न लोड भयो`, false, 'success');
   } catch (e) {
     listContainer.innerHTML = '';
     $('datasetBody').innerHTML = '<div class="dataset-empty" style="color:var(--danger)">लोड त्रुटि: ' + escapeHtml((e && e.message) || e) + '</div>';
