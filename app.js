@@ -14,7 +14,13 @@ const CONFIG = {
     'nepal_geography': { icon: '🏔️', label: 'नेपालको भूगोल',      color: '#8dbf6b' },
     'universe':        { icon: '🌌', label: 'ब्रह्माण्ड',          color: '#b28fd9' },
     'world_geography': { icon: '🌍', label: 'विश्व भूगोल',         color: '#7db5c7' },
-    'world_history':   { icon: '🏛️', label: 'विश्व इतिहास',       color: '#d47552' }
+    'world_history':   { icon: '🏛️', label: 'विश्व इतिहास',       color: '#d47552' },
+
+    'current_affairs_questions_nasu':        { icon: '📰', label: 'समसामयिक घटना (NASU)',         color: '#5b9bd5' },
+    'ecosystem_environment_questions_nasu':  { icon: '🌱', label: 'पारिस्थितिकी र वातावरण (NASU)', color: '#5fa77a' },
+    'nepal_constitution':                    { icon: '📜', label: 'नेपालको संविधान',                color: '#c9a961' },
+    'nepal_geography_questions_nasu':        { icon: '🗺️', label: 'नेपालको भूगोल (NASU)',           color: '#6ba8a0' },
+    'society_culture_nepal_questions_nasu':  { icon: '🎭', label: 'समाज र संस्कृति (NASU)',         color: '#c47fa1' }
   }
 };
 
@@ -92,10 +98,7 @@ function promptPassword(fileLabel, isRetry) {
     input.value = '';
     errEl.style.display = 'none';
     errEl.textContent = '';
-    if (isRetry) {
-      errEl.textContent = 'गलत पासवर्ड — फेरि प्रयास गर्नुहोस्';
-      errEl.style.display = 'block';
-    }
+    if (isRetry) { errEl.textContent = 'गलत पासवर्ड — फेरि प्रयास गर्नुहोस्'; errEl.style.display = 'block'; }
     if (labelEl) labelEl.textContent = fileLabel ? 'फाइल: ' + fileLabel : '';
     m.classList.add('open');
     setTimeout(() => input.focus(), 50);
@@ -104,17 +107,11 @@ function promptPassword(fileLabel, isRetry) {
       if (settled) return;
       settled = true;
       m.classList.remove('open');
-      okBtn.onclick = null;
-      cancel.onclick = null;
-      input.onkeydown = null;
+      okBtn.onclick = null; cancel.onclick = null; input.onkeydown = null;
     }
     okBtn.onclick = () => {
       const pwd = input.value;
-      if (!pwd) {
-        errEl.textContent = 'कृपया पासवर्ड हाल्नुहोस्';
-        errEl.style.display = 'block';
-        return;
-      }
+      if (!pwd) { errEl.textContent = 'कृपया पासवर्ड हाल्नुहोस्'; errEl.style.display = 'block'; return; }
       cleanup(); resolve(pwd);
     };
     cancel.onclick = () => { cleanup(); reject(new Error('रद्द')); };
@@ -127,10 +124,7 @@ function promptPassword(fileLabel, isRetry) {
 async function decryptPayloadWithPrompt(raw, fileLabel) {
   if (sessionPassword) {
     try { return await decryptPayload(raw, sessionPassword); }
-    catch (e) {
-      if (e.message !== 'गलत पासवर्ड') throw e;
-      clearSessionPassword();
-    }
+    catch (e) { if (e.message !== 'गलत पासवर्ड') throw e; clearSessionPassword(); }
   }
   let lastErr = null;
   for (let attempt = 0; attempt < 3; attempt++) {
@@ -156,7 +150,7 @@ let DATASETS = [];
 let datasetStatus = [];
 let SOURCE_ERRORS = [];
 let SOURCE_USED = null;
-let SOURCE_SUBFOLDERS = [];               // ← NEW
+let SOURCE_SUBFOLDERS = [];
 
 const USER_KEY = 'loksewa_custom_questions';
 const CACHE_PREFIX = 'loksewa_cache_';
@@ -171,8 +165,6 @@ const LAST_DATASET_KEY = 'loksewa_last_dataset';
 const DAILY_GOAL = 20;
 const DEFAULT_CAT = 'General';
 const DATA_CACHE = 'loksewa-data-v1';
-
-// ← NEW: 0 = always re-list from GitHub (cache only used as offline fallback)
 const MANIFEST_TTL = 0;
 
 function cacheSet(name, value) {
@@ -184,7 +176,7 @@ function cacheGet(name) {
   try { return JSON.parse(localStorage.getItem(CACHE_PREFIX + name)); } catch (e) { return null; }
 }
 
-// ═══ GitHub target ═══
+// ═══ GitHub ═══
 function githubTarget() {
   const g = CONFIG.GITHUB || {};
   if (g.owner && g.repo) return { owner: g.owner, repo: g.repo, branch: g.branch || '', path: g.path || 'data' };
@@ -217,10 +209,7 @@ async function listGithubFolder(t) {
   }
   const items = await res.json();
   if (!Array.isArray(items)) throw new Error(`"${t.path}" फोल्डर होइन`);
-
-  // ← NEW: collect subfolder names so the UI can warn about them
   SOURCE_SUBFOLDERS = items.filter(f => f.type === 'dir').map(f => f.name);
-
   const used = new Set();
   const list = items
     .filter(f => f.type === 'file' && /\.json$/i.test(f.name) && !/^manifest\.json$/i.test(f.name) && f.download_url)
@@ -229,15 +218,9 @@ async function listGithubFolder(t) {
   return list;
 }
 async function loadManifest(force = false) {
-  SOURCE_ERRORS = [];
-  SOURCE_USED = null;
-  SOURCE_SUBFOLDERS = [];
+  SOURCE_ERRORS = []; SOURCE_USED = null; SOURCE_SUBFOLDERS = [];
   const gh = githubTarget();
-  if (!gh) {
-    SOURCE_ERRORS.push({ source: 'github', error: 'URL बाट repo detect गर्न सकिएन' });
-    DATASETS = [];
-    return;
-  }
+  if (!gh) { SOURCE_ERRORS.push({ source: 'github', error: 'URL बाट repo detect गर्न सकिएन' }); DATASETS = []; return; }
   let cached = null;
   try { const c = cacheGet('manifest'); cached = Array.isArray(c) ? { t: 0, list: c } : c; } catch (e) {}
   if (!force && cached && Array.isArray(cached.list) && cached.list.length && Date.now() - cached.t < MANIFEST_TTL) {
@@ -315,14 +298,10 @@ function updateStatsBar(pulseWhat) {
   const accEl = document.getElementById('statAccuracy');
   const bmEl = document.getElementById('statBookmarks');
   const answered = dailyStats.answered;
-  const done = answered >= DAILY_GOAL;
   if (dailyEl) dailyEl.textContent = `${answered}/${DAILY_GOAL}`;
   if (dailyFill) dailyFill.style.width = Math.min(100, (answered / DAILY_GOAL) * 100) + '%';
-  if (dailyItem) dailyItem.classList.toggle('goal-done', done);
-  if (accEl) {
-    const acc = answered > 0 ? Math.round((dailyStats.correct / answered) * 100) : 0;
-    accEl.textContent = acc + '%';
-  }
+  if (dailyItem) dailyItem.classList.toggle('goal-done', answered >= DAILY_GOAL);
+  if (accEl) accEl.textContent = (answered > 0 ? Math.round((dailyStats.correct / answered) * 100) : 0) + '%';
   if (bmEl) bmEl.textContent = bookmarks.size;
   if (pulseWhat === 'daily') pulseEl(dailyEl);
   else if (pulseWhat === 'accuracy') pulseEl(accEl);
@@ -332,12 +311,11 @@ function recordAnswer(questionId, isCorrect) {
   if (dailyStats.date !== todayStr()) dailyStats = { date: todayStr(), answered: 0, correct: 0 };
   if (!questionStats[questionId]) questionStats[questionId] = { seen: 0, correct: 0, wrong: 0, lastSeen: 0 };
   if (isCorrect) { questionStats[questionId].correct++; dailyStats.correct++; }
-  else { questionStats[questionId].wrong++; }
+  else questionStats[questionId].wrong++;
   questionStats[questionId].lastSeen = Date.now();
   dailyStats.answered++;
   if (!dailyStats.date) dailyStats.date = todayStr();
-  saveQuestionStats();
-  saveDailyStats();
+  saveQuestionStats(); saveDailyStats();
   updateStatsBar(isCorrect ? 'accuracy' : null);
   pulseEl(document.getElementById('statDaily'));
 }
@@ -350,20 +328,16 @@ function markSeen(questionId) {
 
 // ═══ Drawer ═══
 function openDrawer() {
-  const drawer = $('datasetDrawer');
-  const overlay = $('drawerOverlay');
-  if (!drawer || !overlay) return;
-  drawer.classList.add('open');
-  overlay.classList.add('open');
-  drawer.setAttribute('aria-hidden', 'false');
+  const d = $('datasetDrawer'), o = $('drawerOverlay');
+  if (!d || !o) return;
+  d.classList.add('open'); o.classList.add('open');
+  d.setAttribute('aria-hidden', 'false');
 }
 function closeDrawer() {
-  const drawer = $('datasetDrawer');
-  const overlay = $('drawerOverlay');
-  if (!drawer || !overlay) return;
-  drawer.classList.remove('open');
-  overlay.classList.remove('open');
-  drawer.setAttribute('aria-hidden', 'true');
+  const d = $('datasetDrawer'), o = $('drawerOverlay');
+  if (!d || !o) return;
+  d.classList.remove('open'); o.classList.remove('open');
+  d.setAttribute('aria-hidden', 'true');
 }
 
 // ═══ Cache modal ═══
@@ -375,7 +349,6 @@ function openCacheClearModal() {
   document.getElementById('cacheModal').classList.add('open');
 }
 function closeCacheModal() { document.getElementById('cacheModal').classList.remove('open'); }
-
 function clearSelectedCaches() {
   const selected = new Set();
   document.querySelectorAll('#cacheModal [data-cache]:checked').forEach(cb => selected.add(cb.dataset.cache));
@@ -387,35 +360,24 @@ function clearSelectedCaches() {
     if (!confirm('तपाईंका दैनिक stats, प्रश्न इतिहास सबै मेटिन्छन्। पक्का हो?')) return;
   }
   const cleared = [];
-  if (selected.has('user')) {
-    try { localStorage.removeItem(USER_KEY); cleared.push('प्रश्न'); } catch (e) {}
-  }
-  if (selected.has('bookmarks')) {
-    try { localStorage.removeItem(BOOKMARK_KEY); cleared.push('बुकमार्क'); } catch (e) {}
-  }
+  if (selected.has('user')) { try { localStorage.removeItem(USER_KEY); cleared.push('प्रश्न'); } catch (e) {} }
+  if (selected.has('bookmarks')) { try { localStorage.removeItem(BOOKMARK_KEY); cleared.push('बुकमार्क'); } catch (e) {} }
   if (selected.has('data')) {
     clearSessionPassword();
     try { if (typeof caches !== 'undefined') caches.delete(DATA_CACHE); } catch (e) {}
-    try {
-      Object.keys(localStorage).filter(k => k.startsWith(CACHE_PREFIX)).forEach(k => localStorage.removeItem(k));
-      cleared.push('डेटा cache');
-    } catch (e) {}
+    try { Object.keys(localStorage).filter(k => k.startsWith(CACHE_PREFIX)).forEach(k => localStorage.removeItem(k)); cleared.push('डेटा cache'); } catch (e) {}
   }
   if (selected.has('progress')) {
     try {
-      localStorage.removeItem(STATS_KEY);
-      localStorage.removeItem(DAILY_KEY);
-      localStorage.removeItem(QUICKFIRE_KEY);
-      localStorage.removeItem(DAILY_10_KEY);
+      localStorage.removeItem(STATS_KEY); localStorage.removeItem(DAILY_KEY);
+      localStorage.removeItem(QUICKFIRE_KEY); localStorage.removeItem(DAILY_10_KEY);
       cleared.push('Progress');
     } catch (e) {}
   }
   if (selected.has('prefs')) {
     try {
-      localStorage.removeItem(SORT_KEY);
-      localStorage.removeItem(PAGE_SIZE_KEY);
-      localStorage.removeItem(LAST_DATASET_KEY);
-      cleared.push('Preferences');
+      localStorage.removeItem(SORT_KEY); localStorage.removeItem(PAGE_SIZE_KEY);
+      localStorage.removeItem(LAST_DATASET_KEY); cleared.push('Preferences');
     } catch (e) {}
   }
   closeCacheModal();
@@ -435,7 +397,7 @@ function hardResetAll() {
 // ========== State ==========
 let fileQuestions = [];
 let userQuestions = [];
-let allQuestions = [];
+let allQuestions = [];        // ← DEDUPED
 let activeSource = 'all';
 let activeCategory = 'all';
 let quizMode = false;
@@ -472,8 +434,7 @@ function hashText(s) {
 }
 function normalizeForDupe(s) {
   return String(s || '')
-    .toLowerCase()
-    .trim()
+    .toLowerCase().trim()
     .replace(/[\u200B-\u200D\uFEFF]/g, '')
     .replace(/\s+/g, ' ')
     .replace(/[?!।.,;:…"'“”‘’()\[\]{}]+$/g, '')
@@ -514,8 +475,7 @@ function shuffleInPlace(arr) {
 }
 function buildMcq(q, pool) {
   if (Array.isArray(q.options) && q.options.length >= 2) {
-    let idx = (typeof q.answerIndex === 'number' &&
-               q.answerIndex >= 0 && q.answerIndex < q.options.length) ? q.answerIndex : -1;
+    let idx = (typeof q.answerIndex === 'number' && q.answerIndex >= 0 && q.answerIndex < q.options.length) ? q.answerIndex : -1;
     if (idx === -1) idx = q.options.findIndex(o => String(o).trim() === q.answer.trim());
     if (idx !== -1) return { options: [...q.options], correctIndex: idx };
   }
@@ -573,41 +533,108 @@ function toggleBookmark(id) {
   renderList();
 }
 
-// ========== Duplicate detection ==========
-let duplicateMap = new Map();
-let answerCount = new Map();
+// ========== Duplicate detection (deduped at source) ==========
+let duplicateMap = new Map();     // dupeKey -> { variants, winner, conflict }
+let mergedCount = 0;
+let mergedByFile = new Map();     // sourceFile -> # merged away
 let showDuplicatesOnly = false;
 
-function computeDuplicates() {
+function scoreQuestion(q) {
+  let s = 0;
+  if (q.custom) s += 1000;                                         // user questions always win
+  if (q.options && q.options.length >= 2) s += 100;                 // real options are better
+  if (typeof q.answerIndex === 'number') s += 10;
+  s += Math.min((q.answer || '').length, 90) / 100;                 // slight preference for longer answers
+  return s;
+}
+
+function rebuildAll() {
+  const combined = [...userQuestions, ...fileQuestions];
+  const buckets = new Map();
+  for (const q of combined) {
+    const k = q.dupeKey || ('__id__' + q.id);
+    if (!buckets.has(k)) buckets.set(k, []);
+    buckets.get(k).push(q);
+  }
+
+  allQuestions = [];
   duplicateMap = new Map();
-  answerCount = new Map();
-  const qMap = new Map();
-  for (const q of allQuestions) {
-    if (!q.dupeKey) continue;
-    if (!qMap.has(q.dupeKey)) qMap.set(q.dupeKey, []);
-    qMap.get(q.dupeKey).push(q);
-    if (q.answerKey) answerCount.set(q.answerKey, (answerCount.get(q.answerKey) || 0) + 1);
-  }
-  let totalDupes = 0;
-  let conflictGroups = 0;
-  for (const [key, items] of qMap) {
-    if (items.length < 2) continue;
-    const answers = new Set(items.map(x => x.answerKey));
+  mergedCount = 0;
+  mergedByFile = new Map();
+
+  for (const [dupeKey, variants] of buckets) {
+    if (variants.length === 1) { allQuestions.push(variants[0]); continue; }
+
+    let winner = variants[0], best = scoreQuestion(winner);
+    for (const v of variants.slice(1)) {
+      const s = scoreQuestion(v);
+      if (s > best) { winner = v; best = s; }
+    }
+    allQuestions.push(winner);
+
+    const answers = new Set(variants.map(v => v.answerKey));
     const conflict = answers.size > 1;
-    duplicateMap.set(key, { items, exact: !conflict, conflict });
-    totalDupes += items.length;
-    if (conflict) conflictGroups++;
+    duplicateMap.set(dupeKey, { variants, winner, conflict });
+    mergedCount += variants.length - 1;
+
+    for (const v of variants) {
+      if (v.id === winner.id) continue;
+      mergedByFile.set(v.sourceFile, (mergedByFile.get(v.sourceFile) || 0) + 1);
+    }
   }
+
+  // Migrate stats + bookmarks from merged-away (losing) duplicates to the winner
+  let statsChanged = false, bmChanged = false;
+  for (const info of duplicateMap.values()) {
+    const winnerId = info.winner.id;
+    const merged = { ...(questionStats[winnerId] || { seen: 0, correct: 0, wrong: 0, lastSeen: 0 }) };
+    let hasLoserStats = false;
+    for (const loser of info.variants) {
+      if (loser.id === winnerId) continue;
+      const ls = questionStats[loser.id];
+      if (ls) {
+        merged.seen = Math.max(merged.seen, ls.seen);
+        merged.correct += ls.correct;
+        merged.wrong += ls.wrong;
+        merged.lastSeen = Math.max(merged.lastSeen || 0, ls.lastSeen || 0);
+        delete questionStats[loser.id];
+        hasLoserStats = true;
+        statsChanged = true;
+      }
+      if (bookmarks.has(loser.id)) {
+        bookmarks.delete(loser.id);
+        bookmarks.add(winnerId);
+        bmChanged = true;
+      }
+    }
+    if (hasLoserStats) questionStats[winnerId] = merged;
+  }
+  if (statsChanged) saveQuestionStats();
+  if (bmChanged) saveBookmarks();
+
+  shuffleOrder = null;
+  updateDupesButton();
+}
+
+function updateDupesButton() {
   const btn = $('dupesBtn');
   const count = $('dupesCount');
-  if (btn && count) {
-    count.textContent = totalDupes;
-    btn.classList.toggle('zero', totalDupes === 0);
-    btn.title = totalDupes
-      ? `${duplicateMap.size} समूहमा ${totalDupes} दोहोरिएका प्रश्न` + (conflictGroups ? ` (${conflictGroups} मा अलग उत्तर)` : '')
-      : 'कुनै दोहोरिएको प्रश्न छैन';
+  if (!btn || !count) return;
+
+  const conflictGroups = [...duplicateMap.values()].filter(d => d.conflict).length;
+  const totalGroups = duplicateMap.size;
+
+  count.textContent = totalGroups;
+  btn.classList.toggle('zero', totalGroups === 0);
+  btn.classList.toggle('has-conflict', conflictGroups > 0);
+
+  if (conflictGroups > 0) {
+    btn.title = `⚠️ ${conflictGroups} समूहमा उत्तर द्वन्द्व · ${mergedCount} दोहोरिएका प्रश्न मर्ज भए`;
+  } else if (totalGroups > 0) {
+    btn.title = `🔁 ${totalGroups} समूहमा ${mergedCount} दोहोरिएका प्रश्न मर्ज भए (एउटै उत्तर)`;
+  } else {
+    btn.title = 'कुनै दोहोरिएको प्रश्न छैन';
   }
-  return { total: totalDupes, groups: duplicateMap.size, conflicts: conflictGroups };
 }
 
 function deleteUserQuestion(id) {
@@ -652,11 +679,6 @@ function migrateLegacyIds() {
   if (bmChanged) saveBookmarks();
   if (dailyChanged) saveDaily10();
 }
-function rebuildAll() {
-  allQuestions = [...userQuestions, ...fileQuestions];
-  shuffleOrder = null;
-  computeDuplicates();
-}
 
 // ========== Load JSON files (encryption-aware) ==========
 async function loadDirectJsonFiles() {
@@ -668,25 +690,17 @@ async function loadDirectJsonFiles() {
     try {
       const { raw, fromCache } = await fetchDatasetJson(ds.url);
       return { ds, raw, fromCache, error: null };
-    } catch (e) {
-      return { ds, raw: null, fromCache: false, error: e };
-    }
+    } catch (e) { return { ds, raw: null, fromCache: false, error: e }; }
   }));
 
   const allQs = [];
   for (const item of fetched) {
     const s = datasetStatus.find(x => x.key === item.ds.key);
-    if (item.error) {
-      if (s) { s.ok = false; s.error = (item.error && item.error.message) || 'failed'; s.pending = false; }
-      continue;
-    }
-    let data = item.raw;
-    let encrypted = false;
+    if (item.error) { if (s) { s.ok = false; s.error = (item.error && item.error.message) || 'failed'; s.pending = false; } continue; }
+
+    let data = item.raw, encrypted = false;
     if (isEncrypted(item.raw)) {
-      if (passwordPromptCancelled) {
-        if (s) { s.ok = false; s.error = 'पासवर्ड रद्द गरियो'; s.pending = false; }
-        continue;
-      }
+      if (passwordPromptCancelled) { if (s) { s.ok = false; s.error = 'पासवर्ड रद्द गरियो'; s.pending = false; } continue; }
       encrypted = true;
       const fileName = (item.ds.url || '').split('/').pop() || item.ds.key;
       const label = item.ds.label ? `${fileName} (${item.ds.label})` : fileName;
@@ -699,13 +713,13 @@ async function loadDirectJsonFiles() {
         continue;
       }
     }
-    if (!Array.isArray(data)) {
-      if (s) { s.ok = false; s.error = 'JSON array होइन'; s.pending = false; s.decrypting = false; }
-      continue;
-    }
+
+    if (!Array.isArray(data)) { if (s) { s.ok = false; s.error = 'JSON array होइन'; s.pending = false; s.decrypting = false; } continue; }
+
     const qs = data.map((itm, i) => normalize(itm, item.ds.key, i, false)).filter(Boolean);
     const idCount = {};
     qs.forEach(q => { idCount[q.id] = (idCount[q.id] || 0) + 1; if (idCount[q.id] > 1) q.id += '-' + idCount[q.id]; });
+
     if (s) {
       s.ok = true; s.count = qs.length; s.pending = false;
       s.fromCache = item.fromCache; s.encrypted = encrypted; s.decrypting = false;
@@ -716,14 +730,16 @@ async function loadDirectJsonFiles() {
   fileQuestions = allQs;
   rebuildAll();
   migrateLegacyIds();
+  rebuildAll();
   renderDatasetStatus();
 
-  // ← NEW: console diagnostics
   const okCount = datasetStatus.filter(s => s.ok).length;
-  console.log(`[Loksewa] ${fileQuestions.length} प्रश्न · ${okCount}/${datasetStatus.length} फाइल लोड · source: ${SOURCE_USED || 'unknown'}`);
+  console.log(`[Loksewa] ${allQuestions.length} unique · ${fileQuestions.length} raw · ${mergedCount} merged · ${okCount}/${datasetStatus.length} files`);
   const failed = datasetStatus.filter(s => !s.ok && !s.pending);
   if (failed.length) console.warn('[Loksewa] Failed datasets:', failed.map(f => ({ key: f.key, error: f.error })));
-  if (SOURCE_SUBFOLDERS.length) console.warn('[Loksewa] Subfolders ignored (files must be in data/ root):', SOURCE_SUBFOLDERS);
+  if (SOURCE_SUBFOLDERS.length) console.warn('[Loksewa] Subfolders ignored:', SOURCE_SUBFOLDERS);
+  const conflictGroups = [...duplicateMap.values()].filter(d => d.conflict).length;
+  if (conflictGroups > 0) console.warn(`[Loksewa] ${conflictGroups} groups have conflicting answers:`, [...duplicateMap.values()].filter(d => d.conflict).map(d => d.winner.question));
 
   if (datasetStatus.some(s => s.fromCache)) showToast('📴 Offline — सेभ गरिएका प्रश्न देखाइँदैछ');
 }
@@ -734,6 +750,7 @@ function renderDatasetStatus() {
   const pillText = $('datasetPillText');
   const pill = $('datasetPill');
   if (!body || !pillText || !pill) return;
+
   const total = datasetStatus.length;
   const okCount = datasetStatus.filter(s => s.ok === true).length;
   const failCount = datasetStatus.filter(s => s.ok === false).length;
@@ -742,12 +759,13 @@ function renderDatasetStatus() {
   const userQs = userQuestions.length;
   const sourceLabel = { github: '🐙 GitHub', cache: '💾 cache' }[SOURCE_USED] || null;
 
-  // ← NEW: warning banner (always shown when there are any source errors/subfolders)
+  const conflictGroups = [...duplicateMap.values()].filter(d => d.conflict).length;
   const warnParts = [];
   SOURCE_ERRORS.forEach(e => warnParts.push(e.error));
-  if (SOURCE_SUBFOLDERS.length) {
-    warnParts.push(`${SOURCE_SUBFOLDERS.length} subfolder(s) ignored — move files directly into data/: ${SOURCE_SUBFOLDERS.join(', ')}`);
-  }
+  if (SOURCE_SUBFOLDERS.length) warnParts.push(`${SOURCE_SUBFOLDERS.length} subfolder(s) ignored — files must be in data/ root: ${SOURCE_SUBFOLDERS.join(', ')}`);
+  if (conflictGroups > 0) warnParts.push(`⚠️ ${conflictGroups} समूहमा उत्तर द्वन्द्व — 🔁 बटनमा हेर्नुहोस्`);
+  if (mergedCount > 0 && conflictGroups === 0) warnParts.push(`🔁 ${mergedCount} दोहोरिएका प्रश्न मर्ज भए`);
+
   const warningsHtml = warnParts.length
     ? `<div style="padding:8px 16px;font-size:11px;color:var(--warning);background:rgba(224,181,69,0.08);border-bottom:1px solid var(--border);line-height:1.55">
         ${warnParts.map(w => '⚠️ ' + escapeHtml(w)).join('<br>')}
@@ -757,20 +775,17 @@ function renderDatasetStatus() {
   if (total === 0) {
     pillText.textContent = userQs > 0 ? `0 · ${userQs}` : '0';
     pill.className = 'dataset-pill none';
-    body.innerHTML = `
-      ${warningsHtml || '<div class="dataset-empty">' + (userQs > 0 ? `ℹ️ ${userQs} प्रश्न localStorage बाट` : 'कुनै फाइल भेटिएन') + '</div>'}
-      ${userQs > 0 ? `<div class="dataset-empty" style="text-align:left;padding-top:0">ℹ️ ${userQs} प्रश्न localStorage बाट</div>` : ''}`;
+    body.innerHTML = warningsHtml + (userQs > 0 ? `<div class="dataset-empty">ℹ️ ${userQs} प्रश्न localStorage बाट</div>` : '<div class="dataset-empty">कुनै फाइल भेटिएन</div>');
     return;
   }
+
   if (pendingCount > 0) { pillText.textContent = `… ${total - pendingCount}/${total}`; pill.className = 'dataset-pill partial'; }
   else if (failCount === total) { pillText.textContent = `0/${total}`; pill.className = 'dataset-pill none'; }
   else { pillText.textContent = `${okCount}/${total}`; pill.className = 'dataset-pill' + (failCount > 0 ? ' partial' : ''); }
 
-  const sourceBadge = sourceLabel
-    ? `<div style="padding:6px 16px;font-size:11px;color:var(--muted);border-bottom:1px solid var(--border)">स्रोत: ${sourceLabel}</div>`
-    : '';
+  const sourceBadge = sourceLabel ? `<div style="padding:6px 16px;font-size:11px;color:var(--muted);border-bottom:1px solid var(--border)">स्रोत: ${sourceLabel}</div>` : '';
   const summary = `<div style="padding:8px 16px;font-size:11px;color:var(--muted);background:rgba(141,191,107,0.04);border-bottom:1px solid var(--border)">
-    ${okCount}/${total} फाइल · ${totalFileQs} प्रश्न
+    ${okCount}/${total} फाइल · ${totalFileQs} raw प्रश्न · ${allQuestions.length} unique
   </div>`;
 
   const rows = datasetStatus.map(s => {
@@ -783,8 +798,8 @@ function renderDatasetStatus() {
       icon = s.decrypting ? '🔒' : '⏳';
     } else if (s.ok) {
       cls = 'ok';
-      const fileDupes = fileQuestions.filter(q => q.sourceFile === s.key && q.dupeKey && duplicateMap.has(q.dupeKey)).length;
-      countText = s.count + ' प्रश्न' + (s.encrypted ? ' 🔓' : '') + (fileDupes ? ` · 🔁 ${fileDupes}` : '');
+      const merged = mergedByFile.get(s.key) || 0;
+      countText = s.count + ' प्रश्न' + (merged ? ` · 🔁 ${merged}` : '') + (s.encrypted ? ' 🔓' : '');
       icon = s.icon || '📄';
     } else {
       cls = 'fail';
@@ -811,6 +826,7 @@ function renderDatasetStatus() {
       </div>
       <span class="ds-count">${userQs} प्रश्न</span>
     </div>` : '';
+
   body.innerHTML = warningsHtml + sourceBadge + summary + rows + userRow;
 }
 
@@ -823,11 +839,9 @@ async function refreshDatasets() {
     renderFilters();
     renderList();
     updateStudyButtons();
-    if (DATASETS.length) showToast(`✅ ${DATASETS.length} फाइल · ${fileQuestions.length} प्रश्न`, false, 'success');
+    if (DATASETS.length) showToast(`✅ ${DATASETS.length} फाइल · ${allQuestions.length} unique प्रश्न`, false, 'success');
     else showToast('कुनै फाइल भेटिएन', true);
-  } catch (e) {
-    showToast('रीफ्रेस त्रुटि: ' + ((e && e.message) || e), true);
-  }
+  } catch (e) { showToast('रीफ्रेस त्रुटि: ' + ((e && e.message) || e), true); }
 }
 
 // ========== Browse UI ==========
@@ -857,6 +871,7 @@ function renderFilters() {
     }
   });
   if (activeCategory !== 'all' && !catMap.has(activeCategory)) activeCategory = 'all';
+
   filtersContainer.innerHTML = '';
   const makeChip = (value, text, progress) => {
     const chip = document.createElement('button');
@@ -868,6 +883,10 @@ function renderFilters() {
       shuffleOrder = null;
       renderFilters();
       renderList();
+      requestAnimationFrame(() => {
+        const active = filtersContainer.querySelector('.chip.active');
+        if (active) active.scrollIntoView({ behavior: 'smooth', block: 'nearest', inline: 'nearest' });
+      });
     };
     filtersContainer.appendChild(chip);
   };
@@ -876,7 +895,19 @@ function renderFilters() {
     const s = catMap.get(cat);
     makeChip(cat, cat, s.seen > 0 ? `${s.seen}/${s.total}` : null);
   });
+  requestAnimationFrame(updateFilterNav);
 }
+
+function updateFilterNav() {
+  const filters = $('filters'), prev = $('filterPrev'), next = $('filterNext');
+  if (!filters || !prev || !next) return;
+  const hasOverflow = filters.scrollWidth > filters.clientWidth + 2;
+  prev.classList.toggle('visible', hasOverflow);
+  next.classList.toggle('visible', hasOverflow);
+  prev.disabled = filters.scrollLeft <= 2;
+  next.disabled = filters.scrollLeft >= filters.scrollWidth - filters.clientWidth - 2;
+}
+
 function buildModalCats() {
   catInput.innerHTML = DATASETS.map(d => {
     const cats = new Set([DEFAULT_CAT]);
@@ -910,9 +941,9 @@ function renderPager(total, pages, start, count) {
   const first = currentPage <= 1 ? 'disabled' : '';
   const last = currentPage >= pages ? 'disabled' : '';
   const html = total && pages > 1
-    ? `<button data-pg="first" aria-label="पहिलो पेज" ${first}>«</button><button data-pg="prev" aria-label="अघिल्लो पेज" ${first}>‹ अघिल्लो</button>` +
+    ? `<button data-pg="first" ${first}>«</button><button data-pg="prev" ${first}>‹ अघिल्लो</button>` +
       `<span class="pg-info">पेज <input type="number" class="pg-input" min="1" max="${pages}" value="${currentPage}" data-pg-input> / ${pages}</span>` +
-      `<button data-pg="next" aria-label="अर्को पेज" ${last}>अर्को ›</button><button data-pg="last" aria-label="अन्तिम पेज" ${last}>»</button>`
+      `<button data-pg="next" ${last}>अर्को ›</button><button data-pg="last" ${last}>»</button>`
     : '';
   ['pagerTop', 'pagerBottom'].forEach(id => { const el = $(id); if (el) el.innerHTML = html; });
 }
@@ -993,35 +1024,47 @@ function renderList() {
     const ds = dsOf(it.sourceFile);
     const isBm = bookmarks.has(it.id);
     const dupInfo = it.dupeKey ? duplicateMap.get(it.dupeKey) : null;
-    const isDup = !!dupInfo;
+    const isMerged = !!dupInfo;
     const isConflict = !!(dupInfo && dupInfo.conflict);
 
     const card = document.createElement('div');
-    card.className = 'card ' + (it.custom ? 'user-card ' : '') + (isConflict ? 'conflict-card ' : isDup ? 'dupe-card ' : '');
-    if (!it.custom && ds && ds.color && !isDup) card.style.borderLeft = '4px solid ' + ds.color;
+    card.className = 'card ' + (it.custom ? 'user-card ' : '') + (isConflict ? 'conflict-card ' : isMerged ? 'dupe-card ' : '');
+    if (!it.custom && ds && ds.color && !isMerged) card.style.borderLeft = '4px solid ' + ds.color;
 
     let sourcesLine = '';
-    if (isDup) {
-      const others = dupInfo.items.filter(x => x.id !== it.id);
-      const tag = others.map(x => {
-        const d = dsOf(x.sourceFile);
-        const icon = d ? d.icon + ' ' : (x.custom ? '✍️ ' : '📄 ');
-        const lbl = d ? d.label : (x.custom ? 'तपाईंको' : x.sourceFile);
-        return icon + lbl;
-      });
-      const uniq = [...new Set(tag)];
-      sourcesLine = `<div class="dupe-sources"><b>यो प्रश्न अरू पनि छ:</b> ${uniq.map(escapeHtml).join(' · ')}</div>`;
+    if (isMerged) {
+      const others = dupInfo.variants.filter(x => x.id !== it.id);
+      if (isConflict) {
+        const diffs = others
+          .filter(x => x.answerKey !== it.answerKey)
+          .map(x => {
+            const d = dsOf(x.sourceFile);
+            const lbl = d ? d.label : (x.custom ? 'तपाईंको' : x.sourceFile);
+            return `"${escapeHtml(x.answer)}" <span style="color:var(--muted);font-size:10px">(${escapeHtml(lbl)})</span>`;
+          });
+        const uniqDiff = [...new Set(diffs)];
+        sourcesLine = `<div class="dupe-sources conflict"><b>⚠️ अरू फाइलमा फरक उत्तर:</b> ${uniqDiff.join(' · ')}</div>`;
+      } else {
+        const tags = others.map(x => {
+          const d = dsOf(x.sourceFile);
+          const icon = d ? d.icon + ' ' : (x.custom ? '✍️ ' : '📄 ');
+          const lbl = d ? d.label : (x.custom ? 'तपाईंको' : x.sourceFile);
+          return icon + lbl;
+        });
+        const uniq = [...new Set(tags)];
+        sourcesLine = `<div class="dupe-sources"><b>यो प्रश्न अरू पनि छ:</b> ${uniq.map(escapeHtml).join(' · ')}</div>`;
+      }
     }
 
-    const badgeHtml = isDup
-      ? `<span class="dupe-badge ${isConflict ? 'conflict' : ''}" title="${isConflict ? 'अलग-अलग उत्तरहरू छन्' : 'ठ्याक्कै दोहोरिएको'}">${isConflict ? '⚠️' : '🔁'} ×${dupInfo.items.length}</span>`
+    const badgeHtml = isMerged
+      ? `<span class="dupe-badge ${isConflict ? 'conflict' : ''}" title="${isConflict ? 'अलग-अलग उत्तरहरू छन्' : 'ठ्याक्कै दोहोरिएको'}">${isConflict ? '⚠️' : '🔁'} ×${dupInfo.variants.length}</span>`
       : '';
 
     card.innerHTML = `
       <div class="card-top">
         <div class="q">${escapeHtml(it.question)}</div>
         ${badgeHtml}
-        <button class="bookmark-btn ${isBm ? 'active' : ''}" data-bm="1" aria-pressed="${isBm}" aria-label="बुकमार्क" title="${isBm ? 'बुकमार्क हटाउनुहोस्' : 'बुकमार्क गर्नुहोस्'}">${isBm ? '★' : '☆'}</button>
+        <button class="bookmark-btn ${isBm ? 'active' : ''}" data-bm="1" aria-pressed="${isBm}" aria-label="बुकमार्क">${isBm ? '★' : '☆'}</button>
       </div>
       <div class="a">${escapeHtml(it.answer)}</div>
       ${sourcesLine}
@@ -1033,10 +1076,8 @@ function renderList() {
         </div>
       </div>`;
     card.querySelector('[data-bm]').onclick = () => toggleBookmark(it.id);
-    const edit = card.querySelector('[data-edit]');
-    if (edit) edit.onclick = () => openEditModal(it.id);
-    const del = card.querySelector('[data-del]');
-    if (del) del.onclick = () => deleteUserQuestion(it.id);
+    const edit = card.querySelector('[data-edit]'); if (edit) edit.onclick = () => openEditModal(it.id);
+    const del = card.querySelector('[data-del]'); if (del) del.onclick = () => deleteUserQuestion(it.id);
     listContainer.appendChild(card);
   });
 }
@@ -1077,8 +1118,8 @@ function saveItem() {
   const dup = allQuestions.find(it => it.id !== editingId && it.question.toLowerCase().trim() === q.toLowerCase().trim());
   if (dup) {
     const msg = editingId
-      ? `अर्को प्रश्न सँग मिल्ने देखियो:"${dup.question}"फेरि पनि सुरक्षित गर्ने?`
-      : `यो प्रश्न पहिले नै छ:"${dup.question}"फेरि पनि थप्ने?`;
+      ? `अर्को प्रश्न सँग मिल्ने देखियो:\n"${dup.question}"\n\nफेरि पनि सुरक्षित गर्ने?`
+      : `यो प्रश्न पहिले नै छ:\n"${dup.question}"\n\nफेरि पनि थप्ने?`;
     if (!confirm(msg)) return;
   }
   const wasEditing = !!editingId;
@@ -1112,14 +1153,14 @@ function importData(event) {
     try {
       const imported = JSON.parse(e.target.result);
       if (!Array.isArray(imported)) return showToast('अमान्य JSON ढाँचा!', true);
-      const seen = new Set(allQuestions.map(x => x.question.toLowerCase().trim()));
+      const seen = new Set(allQuestions.map(x => x.dupeKey));
       let added = 0;
       imported.forEach((it, i) => {
         const key = str(it.dataset ?? it.sourceFile);
         const target = dsOf(key) ? key : (activeSource !== 'all' ? activeSource : (DATASETS[0] ? DATASETS[0].key : 'user'));
         const n = normalize(it, target, 'user_' + Date.now() + '_' + i, true);
-        if (!n || seen.has(n.question.toLowerCase().trim())) return;
-        seen.add(n.question.toLowerCase().trim());
+        if (!n || seen.has(n.dupeKey)) return;
+        seen.add(n.dupeKey);
         userQuestions.push(n); added++;
       });
       saveUserQuestions(); rebuildAll(); renderFilters(); renderList();
@@ -1175,16 +1216,6 @@ function startQuiz(subMode = 'normal') {
   else if (subMode === 'quickfire') pool = shuffleInPlace([...allQuestions]).slice(0, 10);
   else pool = buildQuizPool();
 
-  if (subMode !== 'weak') {
-    const seenQ = new Set();
-    pool = pool.filter(q => {
-      if (!q.dupeKey) return true;
-      if (seenQ.has(q.dupeKey)) return false;
-      seenQ.add(q.dupeKey);
-      return true;
-    });
-  }
-
   if (!pool.length) {
     if (subMode === 'weak') showToast('🎉 कुनै कमजोर प्रश्न छैन!', false, 'success');
     else showToast('प्रश्न भेटिएन', true);
@@ -1199,11 +1230,7 @@ function startQuiz(subMode = 'normal') {
     if (mcq) built.push({ question: q, mcq });
     if (built.length >= maxCount) break;
   }
-  if (!built.length) {
-    showToast('पर्याप्त प्रश्न भेटिएन', true);
-    quizMode = false; updateModeUI();
-    return;
-  }
+  if (!built.length) { showToast('पर्याप्त प्रश्न भेटिएन', true); quizMode = false; updateModeUI(); return; }
   quizMode = true;
   quizQuestions = built;
   quizIndex = 0;
@@ -1258,10 +1285,7 @@ function renderQuiz() {
   if (!container) return;
   if (quizIndex >= quizQuestions.length) { renderQuizResult(); return; }
   const { question, mcq } = quizQuestions[quizIndex];
-  if (!quizSessionSeen.has(question.id)) {
-    quizSessionSeen.add(question.id);
-    markSeen(question.id);
-  }
+  if (!quizSessionSeen.has(question.id)) { quizSessionSeen.add(question.id); markSeen(question.id); }
   const answered = quizAnswers.has(question.id);
   const picked = answered ? quizAnswers.get(question.id) : -1;
   $('quizNum').textContent = quizIndex + 1;
@@ -1283,25 +1307,16 @@ function renderQuiz() {
       <div class="quiz-options">
         ${mcq.options.map((opt, i) => {
           let cls = 'quiz-opt';
-          if (answered) {
-            if (i === mcq.correctIndex) cls += ' correct';
-            else if (i === picked) cls += ' wrong';
-          }
+          if (answered) { if (i === mcq.correctIndex) cls += ' correct'; else if (i === picked) cls += ' wrong'; }
           return `<button class="${cls}" data-qi="${i}" ${answered ? 'disabled' : ''}>
-            <span class="qkey">${keys[i] || ''}</span>
-            <span>${escapeHtml(opt)}</span>
-          </button>`;
+            <span class="qkey">${keys[i] || ''}</span><span>${escapeHtml(opt)}</span></button>`;
         }).join('')}
       </div>
       ${answered ? `<div class="quiz-feedback" role="status" aria-live="polite">${picked === mcq.correctIndex
         ? '✅ सही उत्तर!'
         : '❌ गलत — सही उत्तर: <b>' + escapeHtml(mcq.options[mcq.correctIndex]) + '</b>'}</div>` : ''}
     </div>
-    ${!isQuickfire ? `
-      <div class="quiz-nav">
-        ${answered ? `<button class="quiz-next" id="quizNextBtn">${quizIndex === quizQuestions.length - 1 ? 'नतिजा हेर्नुहोस् →' : 'अर्को →'}</button>` : ''}
-      </div>
-    ` : ''}
+    ${!isQuickfire ? `<div class="quiz-nav">${answered ? `<button class="quiz-next" id="quizNextBtn">${quizIndex === quizQuestions.length - 1 ? 'नतिजा हेर्नुहोस् →' : 'अर्को →'}</button>` : ''}</div>` : ''}
   `;
   container.querySelectorAll('[data-qi]').forEach(btn => {
     btn.onclick = () => {
@@ -1315,9 +1330,7 @@ function renderQuiz() {
         if (correct) quickfireScore++;
         renderQuiz();
         scheduleAdvance(correct ? 700 : 1100);
-      } else {
-        renderQuiz();
-      }
+      } else renderQuiz();
     };
   });
   const nextBtn = $('quizNextBtn');
@@ -1375,13 +1388,10 @@ function renderQuizResult() {
                 <div class="a wrong">✗ ${escapeHtml(mcq.options[picked] || '—')}</div>
                 <div class="a correct">✓ ${escapeHtml(mcq.options[mcq.correctIndex])}</div>
                 <span class="tag">${escapeHtml(question.category)}</span>
-              </div>
-            `;
+              </div>`;
           }).join('')}
-        </div>
-      ` : ''}
-    </div>
-  `;
+        </div>` : ''}
+    </div>`;
   $('quizRestartBtn').onclick = () => startQuiz(quizSubMode);
   $('quizExitBtn').onclick = () => exitQuiz();
 }
@@ -1422,8 +1432,7 @@ document.addEventListener('keydown', e => {
   }
   const dialogOpen = document.querySelector('.modal-overlay.open');
   if (dialogOpen && e.key === 'Escape') {
-    const cm = $('cacheModal');
-    const pm = $('passwordModal');
+    const cm = $('cacheModal'), pm = $('passwordModal');
     if (dialogOpen === cm) closeCacheModal();
     else if (dialogOpen === modal) closeModal();
     else if (dialogOpen === pm) $('passwordCancel').click();
@@ -1432,11 +1441,7 @@ document.addEventListener('keydown', e => {
   if (dialogOpen) return;
   if (e.key === 'Escape') {
     const drawer = $('datasetDrawer');
-    if (drawer && drawer.classList.contains('open')) {
-      closeDrawer();
-      e.preventDefault();
-      return;
-    }
+    if (drawer && drawer.classList.contains('open')) { closeDrawer(); e.preventDefault(); return; }
   }
   if (quizMode) {
     if (e.key === 'Enter') {
@@ -1452,13 +1457,11 @@ document.addEventListener('keydown', e => {
       if (searchInput.value) {
         searchInput.value = '';
         clearSearch.style.display = 'none';
-        currentPage = 1;
-        renderList();
+        currentPage = 1; renderList();
         e.preventDefault();
       }
     } else if (e.key === '/' && document.activeElement !== searchInput) {
-      searchInput.focus();
-      e.preventDefault();
+      searchInput.focus(); e.preventDefault();
     }
   }
 });
@@ -1486,18 +1489,15 @@ document.addEventListener('DOMContentLoaded', async () => {
   $('saveBtn').addEventListener('click', saveItem);
   $('exportBtn').addEventListener('click', exportData);
   $('importFile').addEventListener('change', importData);
-
   $('datasetPill').addEventListener('click', openDrawer);
   $('drawerClose').addEventListener('click', closeDrawer);
   $('drawerOverlay').addEventListener('click', closeDrawer);
   $('datasetRefresh').addEventListener('click', refreshDatasets);
-
   $('clearCacheBtn').addEventListener('click', openCacheClearModal);
   $('cacheCancelBtn').addEventListener('click', closeCacheModal);
   $('cacheClearBtn').addEventListener('click', clearSelectedCaches);
   $('cacheHardReset').addEventListener('click', e => { e.preventDefault(); hardResetAll(); });
   $('cacheModal').addEventListener('click', e => { if (e.target === $('cacheModal')) closeCacheModal(); });
-
   $('daily10Btn').addEventListener('click', () => enterQuiz('daily10'));
   $('weakBtn').addEventListener('click', () => enterQuiz('weak'));
   $('quickfireBtn').addEventListener('click', () => enterQuiz('quickfire'));
@@ -1516,11 +1516,8 @@ document.addEventListener('DOMContentLoaded', async () => {
     sortMode = 'random';
     syncSortUI();
     try { localStorage.setItem(SORT_KEY, 'random'); } catch (err) {}
-    currentPage = 1;
-    renderList();
-    showToast('🎲 पुनः मिसाइयो');
+    currentPage = 1; renderList(); showToast('🎲 पुनः मिसाइयो');
   });
-
   syncSortUI();
   $('sortSelect').addEventListener('change', e => {
     sortMode = e.target.value;
@@ -1546,6 +1543,15 @@ document.addEventListener('DOMContentLoaded', async () => {
 
   $('quizRestartTop').addEventListener('click', () => { if (quizMode) startQuiz(quizSubMode); });
 
+  (function setupFilterNav() {
+    const filters = $('filters'), prev = $('filterPrev'), next = $('filterNext');
+    if (!filters || !prev || !next) return;
+    prev.addEventListener('click', () => filters.scrollBy({ left: -240, behavior: 'smooth' }));
+    next.addEventListener('click', () => filters.scrollBy({ left: 240, behavior: 'smooth' }));
+    filters.addEventListener('scroll', updateFilterNav, { passive: true });
+    window.addEventListener('resize', updateFilterNav, { passive: true });
+  })();
+
   loadUserQuestions();
   loadBookmarks();
   showSkeleton();
@@ -1567,7 +1573,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     renderList();
     updateStatsBar();
     updateStudyButtons();
-    if (fileQuestions.length) showToast(`✅ ${fileQuestions.length} प्रश्न लोड भयो`, false, 'success');
+    if (allQuestions.length) showToast(`✅ ${allQuestions.length} unique प्रश्न लोड भयो`, false, 'success');
   } catch (e) {
     listContainer.innerHTML = '';
     $('datasetBody').innerHTML = '<div class="dataset-empty" style="color:var(--danger)">लोड त्रुटि: ' + escapeHtml((e && e.message) || e) + '</div>';
