@@ -132,12 +132,60 @@ body.quiz-mode .quiz-only { display: block; }
 .search-wrap .icon-btn { position: absolute; right: 4px; top: 50%; transform: translateY(-50%); width: 28px; height: 28px; font-size: 12px; background: transparent; border: none; }
 .toolbar select { max-width: 180px; }
 .toolbar input[type="number"] { width: 80px; }
-.filters { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 16px; }
+
+/* Horizontal-scroll filter row — stays on one line no matter how many categories */
+.filters-wrap {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 12px;
+  position: relative;
+}
+.filters {
+  display: flex;
+  flex-wrap: nowrap;
+  gap: 6px;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scroll-behavior: smooth;
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+  flex: 1;
+  min-width: 0;
+  padding: 2px 0;
+  -webkit-overflow-scrolling: touch;
+}
+.filters::-webkit-scrollbar { display: none; }
+
+.filter-nav {
+  background: var(--bg2);
+  border: 1px solid var(--border);
+  color: var(--text-dim);
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  display: none;
+  align-items: center;
+  justify-content: center;
+  font-size: 16px;
+  line-height: 1;
+  flex-shrink: 0;
+  cursor: pointer;
+  padding: 0;
+  transition: background var(--transition), border-color var(--transition), color var(--transition);
+  user-select: none;
+}
+.filter-nav.visible { display: inline-flex; }
+.filter-nav:hover:not(:disabled) { background: var(--bg-hover); border-color: var(--border-light); color: var(--text); }
+.filter-nav:disabled { opacity: 0.35; cursor: not-allowed; }
+
 .chip {
   background: var(--bg2); border: 1px solid var(--border); color: var(--text-dim);
   padding: 5px 12px; border-radius: 999px; font-size: 12px;
   display: inline-flex; align-items: center; gap: 6px;
   transition: background var(--transition), border-color var(--transition), color var(--transition);
+  flex-shrink: 0;
+  white-space: nowrap;
 }
 .chip:hover { background: var(--bg-hover); color: var(--text); }
 .chip.active { background: var(--accent-soft); border-color: rgba(141,191,107,0.5); color: var(--accent); }
@@ -303,7 +351,6 @@ body.quiz-mode .quiz-only { display: block; }
 .toast.show { transform: translateX(-50%) translateY(0); opacity: 1; }
 .toast.error { border-color: var(--danger); color: #f2a5a5; }
 .toast.success { border-color: var(--accent); color: var(--accent); }
-/* Duplicate indicators */
 .dupe-badge {
   display: inline-flex; align-items: center; gap: 3px;
   background: rgba(224,181,69,0.14); color: var(--gold); border: 1px solid rgba(224,181,69,0.35);
@@ -330,6 +377,7 @@ body.quiz-mode .quiz-only { display: block; }
   .quiz-opt { padding: 12px 14px; font-size: 14px; }
   .quiz-result .score { font-size: 36px; }
   .drawer { width: 100vw; }
+  .filter-nav { width: 24px; height: 24px; font-size: 14px; }
 }
 </style>
 </head>
@@ -402,7 +450,11 @@ body.quiz-mode .quiz-only { display: block; }
       <button id="bookmarkFilter" class="icon-btn" title="Bookmarks only" aria-label="Bookmarks only">⭐</button>
       <button id="shuffleBtn" class="icon-btn" title="Reshuffle" aria-label="Reshuffle">🔀</button>
     </div>
-    <div id="filters" class="filters"></div>
+    <div class="filters-wrap">
+      <button class="filter-nav" id="filterPrev" aria-label="Scroll categories left" disabled>‹</button>
+      <div id="filters" class="filters"></div>
+      <button class="filter-nav" id="filterNext" aria-label="Scroll categories right" disabled>›</button>
+    </div>
     <div class="counts">
       <span>Total: <b id="totalCount">0</b></span>
       <span>Shown: <b id="shownCount">0</b></span>
