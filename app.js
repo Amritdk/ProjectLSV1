@@ -156,6 +156,7 @@ let DATASETS = [];
 let datasetStatus = [];
 let SOURCE_ERRORS = [];
 let SOURCE_USED = null;
+let SOURCE_SUBFOLDERS = [];               // ← NEW
 
 const USER_KEY = 'loksewa_custom_questions';
 const CACHE_PREFIX = 'loksewa_cache_';
@@ -170,7 +171,9 @@ const LAST_DATASET_KEY = 'loksewa_last_dataset';
 const DAILY_GOAL = 20;
 const DEFAULT_CAT = 'General';
 const DATA_CACHE = 'loksewa-data-v1';
-const MANIFEST_TTL = 10 * 60 * 1000;
+
+// ← NEW: 0 = always re-list from GitHub (cache only used as offline fallback)
+const MANIFEST_TTL = 0;
 
 function cacheSet(name, value) {
   if (!CONFIG.USE_CACHE) return;
@@ -214,6 +217,10 @@ async function listGithubFolder(t) {
   }
   const items = await res.json();
   if (!Array.isArray(items)) throw new Error(`"${t.path}" फोल्डर होइन`);
+
+  // ← NEW: collect subfolder names so the UI can warn about them
+  SOURCE_SUBFOLDERS = items.filter(f => f.type === 'dir').map(f => f.name);
+
   const used = new Set();
   const list = items
     .filter(f => f.type === 'file' && /\.json$/i.test(f.name) && !/^manifest\.json$/i.test(f.name) && f.download_url)
@@ -224,6 +231,7 @@ async function listGithubFolder(t) {
 async function loadManifest(force = false) {
   SOURCE_ERRORS = [];
   SOURCE_USED = null;
+  SOURCE_SUBFOLDERS = [];
   const gh = githubTarget();
   if (!gh) {
     SOURCE_ERRORS.push({ source: 'github', error: 'URL बाट repo detect गर्न सकिएन' });
@@ -709,6 +717,14 @@ async function loadDirectJsonFiles() {
   rebuildAll();
   migrateLegacyIds();
   renderDatasetStatus();
+
+  // ← NEW: console diagnostics
+  const okCount = datasetStatus.filter(s => s.ok).length;
+  console.log(`[Loksewa] ${fileQuestions.length} प्रश्न · ${okCount}/${datasetStatus.length} फाइल लोड · source: ${SOURCE_USED || 'unknown'}`);
+  const failed = datasetStatus.filter(s => !s.ok && !s.pending);
+  if (failed.length) console.warn('[Loksewa] Failed datasets:', failed.map(f => ({ key: f.key, error: f.error })));
+  if (SOURCE_SUBFOLDERS.length) console.warn('[Loksewa] Subfolders ignored (files must be in data/ root):', SOURCE_SUBFOLDERS);
+
   if (datasetStatus.some(s => s.fromCache)) showToast('📴 Offline — सेभ गरिएका प्रश्न देखाइँदैछ');
 }
 
@@ -726,18 +742,24 @@ function renderDatasetStatus() {
   const userQs = userQuestions.length;
   const sourceLabel = { github: '🐙 GitHub', cache: '💾 cache' }[SOURCE_USED] || null;
 
+  // ← NEW: warning banner (always shown when there are any source errors/subfolders)
+  const warnParts = [];
+  SOURCE_ERRORS.forEach(e => warnParts.push(e.error));
+  if (SOURCE_SUBFOLDERS.length) {
+    warnParts.push(`${SOURCE_SUBFOLDERS.length} subfolder(s) ignored — move files directly into data/: ${SOURCE_SUBFOLDERS.join(', ')}`);
+  }
+  const warningsHtml = warnParts.length
+    ? `<div style="padding:8px 16px;font-size:11px;color:var(--warning);background:rgba(224,181,69,0.08);border-bottom:1px solid var(--border);line-height:1.55">
+        ${warnParts.map(w => '⚠️ ' + escapeHtml(w)).join('<br>')}
+      </div>`
+    : '';
+
   if (total === 0) {
-    const tried = SOURCE_ERRORS.map(e =>
-      `<div style="font-size:11px;color:var(--muted);margin:3px 0">• <b>${escapeHtml(e.source)}</b>: ${escapeHtml(e.error)}</div>`
-    ).join('');
     pillText.textContent = userQs > 0 ? `0 · ${userQs}` : '0';
     pill.className = 'dataset-pill none';
     body.innerHTML = `
-      <div class="dataset-empty" style="text-align:left">
-        <div style="font-weight:600;color:var(--danger);margin-bottom:10px;text-align:center">⚠️ कुनै JSON फाइल लोड भएन</div>
-        ${tried ? `<div style="font-size:12px;line-height:1.7;margin-bottom:12px"><b>प्रयास गरिएका स्रोतहरू:</b>${tried}</div>` : ''}
-        ${userQs > 0 ? `<div style="padding:12px;background:var(--accent-soft);border-radius:10px;font-size:12px;line-height:1.7;color:var(--accent)">ℹ️ ${userQs} प्रश्न localStorage बाट</div>` : ''}
-      </div>`;
+      ${warningsHtml || '<div class="dataset-empty">' + (userQs > 0 ? `ℹ️ ${userQs} प्रश्न localStorage बाट` : 'कुनै फाइल भेटिएन') + '</div>'}
+      ${userQs > 0 ? `<div class="dataset-empty" style="text-align:left;padding-top:0">ℹ️ ${userQs} प्रश्न localStorage बाट</div>` : ''}`;
     return;
   }
   if (pendingCount > 0) { pillText.textContent = `… ${total - pendingCount}/${total}`; pill.className = 'dataset-pill partial'; }
@@ -789,7 +811,7 @@ function renderDatasetStatus() {
       </div>
       <span class="ds-count">${userQs} प्रश्न</span>
     </div>` : '';
-  body.innerHTML = sourceBadge + summary + rows + userRow;
+  body.innerHTML = warningsHtml + sourceBadge + summary + rows + userRow;
 }
 
 async function refreshDatasets() {
@@ -1153,7 +1175,6 @@ function startQuiz(subMode = 'normal') {
   else if (subMode === 'quickfire') pool = shuffleInPlace([...allQuestions]).slice(0, 10);
   else pool = buildQuizPool();
 
-  // Drop duplicates in pool (keep first occurrence)
   if (subMode !== 'weak') {
     const seenQ = new Set();
     pool = pool.filter(q => {
